@@ -27,6 +27,10 @@
 // the command. Setting it when you run the command does nothing, since by
 // then the type-checker is already compiled in.
 //
+// The command then uses that toolchain for everything. Fetching, listing and
+// compiling all run the go sitting beside the type-checker, so you need no go
+// in PATH at all, and there is no second toolchain to disagree with this one.
+//
 // # Arguments
 //
 // Each argument is a package pattern, optionally followed by @ and a version
