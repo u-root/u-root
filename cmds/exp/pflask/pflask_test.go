@@ -6,8 +6,11 @@ package main
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -36,8 +39,9 @@ func TestSetupCgroup(t *testing.T) {
 	t.Run("enables missing controllers, deduplicates, and attaches pid", func(t *testing.T) {
 		root := makeFakeV2Root(t, "cpuset cpu io memory pids\n", "cpu\n")
 
-		if dir, err := setupCgroup(root, "memory,cpu,pids,memory", 4242, fakeCgroupMkdir); err != nil || dir != "" {
-			t.Fatalf("setupCgroup() = (%q, %v), want (\"\", nil)", dir, err)
+		wantDir := filepath.Join(root, "pflask.4242")
+		if dir, err := setupCgroup(root, "memory,cpu,pids,memory", 4242, fakeCgroupMkdir); err != nil || dir != wantDir {
+			t.Fatalf("setupCgroup() = (%q, %v), want (%q, nil)", dir, err, wantDir)
 		}
 
 		sc, err := os.ReadFile(filepath.Join(root, "cgroup.subtree_control"))
@@ -69,8 +73,9 @@ func TestSetupCgroup(t *testing.T) {
 			return fakeCgroupMkdir(dir, perm)
 		}
 
-		if dir, err := setupCgroup(root, "memory,pids", 101, mkdir); err != nil || dir != "" {
-			t.Fatalf("setupCgroup() = (%q, %v), want (\"\", nil)", dir, err)
+		wantDir := filepath.Join(root, "pflask.101")
+		if dir, err := setupCgroup(root, "memory,pids", 101, mkdir); err != nil || dir != wantDir {
+			t.Fatalf("setupCgroup() = (%q, %v), want (%q, nil)", dir, err, wantDir)
 		}
 	})
 
@@ -80,8 +85,9 @@ func TestSetupCgroup(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if dir, err := setupCgroup(root, ".", 99, fakeCgroupMkdir); err != nil || dir != "" {
-			t.Fatalf("setupCgroup(.) = (%q, %v), want (\"\", nil)", dir, err)
+		wantDir := filepath.Join(root, "pflask.99")
+		if dir, err := setupCgroup(root, ".", 99, fakeCgroupMkdir); err != nil || dir != wantDir {
+			t.Fatalf("setupCgroup(.) = (%q, %v), want (%q, nil)", dir, err, wantDir)
 		}
 		if _, err := os.Stat(filepath.Join(root, "cgroup.subtree_control")); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("cgroup.subtree_control stat err = %v, want ErrNotExist", err)
@@ -180,7 +186,7 @@ func TestSetupCgroup(t *testing.T) {
 		}
 	})
 
-	t.Run("does not create cgroup.procs on unmounted dir and returns cleanupDir", func(t *testing.T) {
+	t.Run("does not create cgroup.procs on unmounted dir and returns createdDir", func(t *testing.T) {
 		root := makeFakeV2Root(t, "memory\n", "")
 		wantDir := filepath.Join(root, "pflask.88")
 		// os.Mkdir leaves an empty directory without cgroup.procs.
@@ -248,16 +254,16 @@ func TestSetupCgroupSubtreeControlFailure(t *testing.T) {
 				return err
 			}
 
-			cleanupDir, err := setupCgroup(root, "memory", 4242, mkdir)
+			createdDir, err := setupCgroup(root, "memory", 4242, mkdir)
 			if !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("setupCgroup() = (%q, %v), want ErrNotExist", cleanupDir, err)
+				t.Fatalf("setupCgroup() = (%q, %v), want ErrNotExist", createdDir, err)
 			}
-			wantCleanup := targetDir
+			wantDir := targetDir
 			if tc.preexisting {
-				wantCleanup = ""
+				wantDir = ""
 			}
-			if cleanupDir != wantCleanup {
-				t.Errorf("cleanupDir = %q, want %q", cleanupDir, wantCleanup)
+			if createdDir != wantDir {
+				t.Errorf("createdDir = %q, want %q", createdDir, wantDir)
 			}
 			procs, err := os.ReadFile(filepath.Join(targetDir, "cgroup.procs"))
 			if err != nil {
@@ -267,5 +273,95 @@ func TestSetupCgroupSubtreeControlFailure(t *testing.T) {
 				t.Errorf("cgroup.procs = %q, want %q", procs, "4242")
 			}
 		})
+	}
+}
+
+func TestRunValidationErrors(t *testing.T) {
+	origChroot := *chroot
+	t.Cleanup(func() { *chroot = origChroot })
+
+	validChroot := t.TempDir()
+	for _, tc := range []struct {
+		name     string
+		chroot   string
+		osArgs   []string
+		flagArgs []string
+		want     error
+	}{
+		{
+			name:   "no flag args",
+			chroot: validChroot,
+			osArgs: []string{"pflask"},
+			want:   errNoArgs,
+		},
+		{
+			name:     "empty osArgs",
+			chroot:   validChroot,
+			flagArgs: []string{"/bin/sh"},
+			want:     errNoArgs,
+		},
+		{
+			name:     "missing chroot",
+			chroot:   "",
+			osArgs:   []string{"pflask", "/bin/sh", "#"},
+			flagArgs: []string{"/bin/sh", "#"},
+			want:     errNoChroot,
+		},
+		{
+			name:     "sentinel only without command",
+			chroot:   validChroot,
+			osArgs:   []string{"pflask", "#"},
+			flagArgs: []string{"#"},
+			want:     errNoArgs,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			*chroot = tc.chroot
+			if err := run(tc.osArgs, tc.flagArgs); !errors.Is(err, tc.want) {
+				t.Fatalf("run(%q, %q) = %v, want %v", tc.osArgs, tc.flagArgs, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestMountOneError(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "blocker")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &mount{dst: "blocker/sub", dir: true}
+	err := m.One(dir)
+	if !errors.Is(err, syscall.ENOTDIR) || !strings.Contains(err.Error(), "mkdirall") {
+		t.Fatalf("mount.One() = %v, want mkdirall ENOTDIR error", err)
+	}
+}
+
+func TestMakeConsoleError(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "no-such-tty")
+	if err := makeConsole(dir, missing, true); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("makeConsole(missing) = %v, want ErrNotExist", err)
+	}
+}
+
+type errReader struct {
+	data []byte
+	err  error
+}
+
+func (e errReader) Read(p []byte) (int, error) {
+	return copy(p, e.data), e.err
+}
+
+func TestPTYReader(t *testing.T) {
+	buf := make([]byte, 8)
+	eio := &os.PathError{Op: "read", Path: "/dev/ptmx", Err: syscall.EIO}
+	n, err := (ptyReader{errReader{data: []byte("hi"), err: eio}}).Read(buf)
+	if n != 2 || string(buf[:n]) != "hi" || !errors.Is(err, io.EOF) {
+		t.Fatalf("ptyReader(EIO) = (%q, %v), want (\"hi\", EOF)", buf[:n], err)
+	}
+	if _, err := (ptyReader{errReader{err: syscall.EBADF}}).Read(buf); !errors.Is(err, syscall.EBADF) {
+		t.Fatalf("ptyReader(EBADF) = %v, want EBADF", err)
 	}
 }
