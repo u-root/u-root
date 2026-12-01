@@ -28,23 +28,28 @@ import (
 func ptsopen() (controlPTY, processTTY *os.File, ttyname string, err error) {
 	p, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
 	if err != nil {
-		return
+		return nil, nil, "", err
 	}
+	defer func() {
+		if err != nil {
+			_ = p.Close()
+		}
+	}()
 
 	ttyname, err = ptsname(p)
 	if err != nil {
-		return
+		return nil, nil, "", err
 	}
 
 	err = ptsunlock(p)
 	if err != nil {
-		return
+		return nil, nil, "", err
 	}
 
 	v("OpenFile %v %x\n", ttyname, os.O_RDWR|syscall.O_NOCTTY)
 	t, err := os.OpenFile(ttyname, os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
-		return
+		return nil, nil, "", err
 	}
 	return p, t, ttyname, nil
 }
@@ -64,9 +69,10 @@ func ptsunlock(f *os.File) error {
 
 // setupCgroup creates a per-container cgroup v2 under cgpath, attaches pid to
 // pflask.<pid>/cgroup.procs, and (unless groups is ".") enables the
-// comma-separated controllers in cgroup.subtree_control. On error, if a new
-// directory was created, its path is returned for removal after pid exits.
-func setupCgroup(cgpath, groups string, pid int, mkdir func(string, os.FileMode) error) (cleanupDir string, err error) {
+// comma-separated controllers in cgroup.subtree_control. Whenever a new
+// directory is created (on both success and error), its path is returned for
+// removal after pid exits; preexisting directories return "".
+func setupCgroup(cgpath, groups string, pid int, mkdir func(string, os.FileMode) error) (createdDir string, err error) {
 	if cgpath == "" {
 		return "", errors.New("empty cgroup path")
 	}
@@ -83,23 +89,23 @@ func setupCgroup(cgpath, groups string, pid int, mkdir func(string, os.FileMode)
 	// non-root cgpath holding only pid and ensures any other internal
 	// process triggers EBUSY even for threaded controllers.
 	dir := filepath.Join(cgpath, fmt.Sprintf("pflask.%d", pid))
-	cleanupDir = dir
+	createdDir = dir
 	if err := mkdir(dir, 0o755); err != nil {
 		if !errors.Is(err, os.ErrExist) {
 			return "", err
 		}
-		cleanupDir = ""
+		createdDir = ""
 	}
 
 	if err := writeCgroupFile(filepath.Join(dir, "cgroup.procs"), strconv.Itoa(pid)); err != nil {
-		return cleanupDir, err
+		return createdDir, err
 	}
 	if enable != "" {
 		if err := writeCgroupFile(filepath.Join(cgpath, "cgroup.subtree_control"), enable); err != nil {
-			return cleanupDir, err
+			return createdDir, err
 		}
 	}
-	return "", nil
+	return createdDir, nil
 }
 
 func subtreeControlEnable(cgpath, groups string, controllers []byte) (string, error) {
@@ -154,29 +160,35 @@ func Add(src, dst, mtype, opts string, flags uintptr, dir bool) {
 // One mounts one mountpoint, using base as a prefix for the destination.
 // If anything goes wrong, we just bail out; we've privatized the namespace
 // so there is no cleanup we need to do.
-func (m *mount) One(base string) {
+func (m *mount) One(base string) error {
 	dst := filepath.Join(base, m.dst)
 	if m.dir {
 		if err := os.MkdirAll(dst, 0o755); err != nil {
-			log.Fatalf("One: mkdirall %v: %v", m.dst, err)
+			return fmt.Errorf("mkdirall %v: %w", m.dst, err)
 		}
 	}
 	if err := syscall.Mount(m.src, dst, m.mtype, m.flags, m.opts); err != nil {
-		log.Fatalf("Mount :%s: on :%s: type :%s: flags %x: opts :%v: %v\n",
+		return fmt.Errorf("mount :%s: on :%s: type :%s: flags %x: opts :%v: %w",
 			m.src, m.dst, m.mtype, m.flags, m.opts, err)
 	}
+	return nil
 }
 
-// MountAll mounts all the mount points. root is a bit special in that it just sets
-// needed flags for non-shared mounts.
-func MountAll(base string, unprivileged bool) {
-	root.One("")
+// MountAll mounts all the mount points. root is a bit special in that it just
+// sets needed flags for non-shared mounts.
+func MountAll(base string, unprivileged bool) error {
+	if err := root.One(""); err != nil {
+		return err
+	}
 	for _, m := range mounts {
 		if m.needPrivilege && unprivileged {
 			continue
 		}
-		m.One(base)
+		if err := m.One(base); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // modedev returns a mode and dev suitable for use in mknod.
@@ -196,7 +208,7 @@ func modedev(st os.FileInfo) (uint32, int) {
 
 // makeConsole sets the right modes for the real console, then creates
 // a /dev/console in the chroot.
-func makeConsole(base, console string, unprivileged bool) {
+func makeConsole(base, console string, unprivileged bool) error {
 	if err := os.Chmod(console, 0o600); err != nil {
 		log.Printf("%v", err)
 	}
@@ -206,7 +218,7 @@ func makeConsole(base, console string, unprivileged bool) {
 
 	st, err := os.Stat(console)
 	if err != nil {
-		log.Printf("%v", err)
+		return err
 	}
 
 	nn := filepath.Join(base, "/dev/console")
@@ -225,9 +237,10 @@ func makeConsole(base, console string, unprivileged bool) {
 
 	// if any previous steps failed, this one will too, so we can bail here.
 	if err := syscall.Mount(console, nn, "", syscall.MS_BIND, ""); err != nil {
-		log.Fatalf("Mount :%s: on :%s: flags %v: %v",
+		return fmt.Errorf("mount :%s: on :%s: flags %v: %w",
 			console, nn, syscall.MS_BIND, err)
 	}
+	return nil
 }
 
 // copyNodes makes copies of needed nodes in the chroot.
@@ -315,18 +328,26 @@ var (
 		{"tmpfs", "/run", "tmpfs", "mode=755", syscall.MS_NOSUID | syscall.MS_NODEV | syscall.MS_STRICTATIME, true, false},
 	}
 	v = func(string, ...any) {}
+
+	errNoArgs   = errors.New("pflask: no args given")
+	errNoChroot = errors.New("you are required to set the chroot via -chroot")
 )
 
 func main() {
 	flag.Parse()
+	if err := run(os.Args, flag.Args()); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(osArgs, flagArgs []string) error {
 	if *debug {
 		v = log.Printf
 	}
 	v("pflask: Let's go!")
 
-	if len(flag.Args()) < 1 {
-		v("pflask: no args given")
-		os.Exit(1)
+	if len(flagArgs) < 1 || len(osArgs) < 1 {
+		return errNoArgs
 	}
 
 	// note the unshare system call worketh not for Go.
@@ -337,9 +358,8 @@ func main() {
 	// it out, so its presence as our last arg is highly indicative
 	// that we really spawned us. Also, for testing, you can always
 	// pass it by hand to see what the namespace looks like.
-	a := os.Args
-	if a[len(a)-1][0] != '#' {
-		a = append(a, "#")
+	if !strings.HasPrefix(osArgs[len(osArgs)-1], "#") {
+		a := append(slices.Clone(osArgs), "#")
 		euid := syscall.Geteuid()
 		v("Running as user %v\n", euid)
 		if euid != 0 {
@@ -375,7 +395,6 @@ func main() {
 		c.Stderr = os.Stderr
 		v("pflask: respawning...")
 		if err := c.Run(); err != nil {
-			log.Printf("Could not run:\n   %v\n    %v\n", c, err.Error())
 			if strings.Contains(err.Error(), "invalid argument") {
 				log.Println("Ensure that your kernel is configured for CGROUPs and NS.")
 				log.Println("The following are needed: IPC, PID, USER, UTS")
@@ -383,34 +402,36 @@ func main() {
 			if strings.Contains(err.Error(), "device or resource busy") {
 				log.Println("No clue...")
 			}
+			return fmt.Errorf("could not run %v: %w", c, err)
 		}
-		//if err := termios.SetTermios(1, t); err != nil {
-		//	log.Printf("Can't reset termios on fd1: %v", err)
-		//}
-		os.Exit(1)
+		return nil
 	}
 
-	unprivileged := a[len(a)-1] == "#u"
+	unprivileged := osArgs[len(osArgs)-1] == "#u"
 
 	// unlike the original pflask, we require that you set a chroot.
 	// If you make it /, strange things are bound to happen.
 	// if that is too limiting we'll have to change this.
 	if *chroot == "" {
-		log.Fatal("you are required to set the chroot via -chroot")
+		return errNoChroot
 	}
 	if *chroot == "/" {
 		log.Println("[WARN]: chroot set to /: strange things are bound to happen")
 	}
 
-	a = flag.Args()
-	v("greetings %v\n", a)
-	a = a[:len(a)-1]
+	v("greetings %v\n", flagArgs)
+	a := flagArgs[:len(flagArgs)-1]
+	if len(a) == 0 {
+		return errNoArgs
+	}
 
 	v("pflask: ptsopen")
 	controlPTY, processTTY, sname, err := ptsopen()
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
+	defer controlPTY.Close()
+	defer processTTY.Close()
 
 	// child code. Not really. What really happens here is we set
 	// ourselves into the container, and spawn the child. It's a bit odd
@@ -419,7 +440,9 @@ func main() {
 	// esp. the network. But, it's all fun and games until someone loses
 	// an eye.
 	v("MountAll")
-	MountAll(*chroot, unprivileged)
+	if err := MountAll(*chroot, unprivileged); err != nil {
+		return err
+	}
 
 	if !unprivileged {
 		v("copyNodes")
@@ -433,7 +456,9 @@ func main() {
 	makeSymlinks(*chroot)
 
 	v("makeConsole")
-	makeConsole(*chroot, sname, unprivileged)
+	if err := makeConsole(*chroot, sname, unprivileged); err != nil {
+		return err
+	}
 
 	// umask(0022);
 	/* TODO: drop capabilities */
@@ -474,14 +499,14 @@ func main() {
 		v("envs\n  %v\n", e)
 		v("-- chroot --")
 		if err := syscall.Chroot(*chroot); err != nil {
-			log.Fatal(err)
+			return err
 		}
 		v("--- chdir --")
 		if err := syscall.Chdir(*chdir); err != nil {
-			log.Fatal(err)
+			return err
 		}
 		v("---- exec --")
-		log.Fatal(syscall.Exec(a[0], a[1:], envs))
+		return syscall.Exec(a[0], a[1:], envs)
 	}
 
 	v("exec.Command")
@@ -495,31 +520,61 @@ func main() {
 		Chroot:  *chroot,
 		Setctty: true,
 		Setsid:  true,
+		Ptrace:  true,
 	}
 	c.Stdout = processTTY
 	c.Stdin = processTTY
 	c.Stderr = c.Stdout
-	c.SysProcAttr.Setctty = true
-	c.SysProcAttr.Setsid = true
-	c.SysProcAttr.Ptrace = true
 	c.Dir = *chdir
-	err = c.Start()
+
+	cgroupDir, err := startCgroupChild(c)
 	if err != nil {
-		panic(err)
+		return err
 	}
+	if cgroupDir != "" {
+		defer os.Remove(cgroupDir)
+	}
+	// Close the parent's slave PTY FD so controlPTY sees EIO/EOF when the
+	// child exits.
+	_ = processTTY.Close()
+
+	go io.Copy(controlPTY, os.Stdin)
+	if _, err := io.Copy(os.Stdout, ptyReader{controlPTY}); err != nil {
+		_ = c.Process.Kill()
+		_ = c.Wait()
+		return err
+	}
+	return c.Wait()
+}
+
+// startCgroupChild starts the ptraced container process, attaches it to the
+// requested cgroup v2, detaches ptrace, and switches stdout to raw mode. On
+// error after Start, it kills and reaps the child and removes any cgroup
+// directory created by setupCgroup.
+func startCgroupChild(c *exec.Cmd) (_ string, err error) {
+	if err := c.Start(); err != nil {
+		return "", err
+	}
+
+	var cgroupDir string
+	defer func() {
+		if err != nil {
+			_ = c.Process.Kill()
+			_ = c.Wait()
+			if cgroupDir != "" {
+				_ = os.Remove(cgroupDir)
+			}
+		}
+	}()
+
 	kid := c.Process.Pid
 	log.Printf("Started %d\n", kid)
 
 	// set up the containers, then resume the process.
 	// Its children will get the containers as it clones.
-
-	if cleanupDir, err := setupCgroup(*cgpath, *cgroup, kid, os.Mkdir); err != nil {
-		_ = c.Process.Kill()
-		_ = c.Wait()
-		if cleanupDir != "" {
-			_ = os.Remove(cleanupDir)
-		}
-		log.Fatal(err)
+	cgroupDir, err = setupCgroup(*cgpath, *cgroup, kid, os.Mkdir)
+	if err != nil {
+		return "", err
 	}
 
 	// sometimes the detach fails. Looks like a race condition: we're
@@ -529,24 +584,34 @@ func main() {
 	// Oh well it's not that. It's that there is some one of these
 	// processes not in the PID namespace of the child? Who knows, sigh.
 	// This is an aspect of the Go runtime that is seriously broken.
-
-	for i := 0; ; i++ {
-		if err = syscall.PtraceDetach(kid); err != nil {
+	const maxDetachAttempts = 100
+	for i := range maxDetachAttempts {
+		if err = syscall.PtraceDetach(kid); err == nil {
+			break
+		}
+		if i+1 < maxDetachAttempts {
 			log.Printf("Could not detach %v, sleeping 250 milliseconds", kid)
 			time.Sleep(250 * time.Millisecond)
-			continue
 		}
-		if i > 100 {
-			log.Fatalf("Tried for 10 seconds to get a DETACH. Let's fix the go runtime someday")
-		}
-		break
+	}
+	if err != nil {
+		return "", fmt.Errorf("could not detach %d after %d attempts: %w", kid, maxDetachAttempts, err)
 	}
 
-	raw()
+	if err = raw(); err != nil {
+		return "", err
+	}
+	return cgroupDir, nil
+}
 
-	go func() {
-		io.Copy(os.Stdout, controlPTY)
-		os.Exit(1)
-	}()
-	io.Copy(controlPTY, os.Stdin)
+// ptyReader turns Linux's EIO on reading a PTY master after all slave FDs
+// close into io.EOF without masking EIO from writing to os.Stdout.
+type ptyReader struct{ r io.Reader }
+
+func (p ptyReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if errors.Is(err, syscall.EIO) {
+		return n, io.EOF
+	}
+	return n, err
 }
