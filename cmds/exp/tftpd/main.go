@@ -127,22 +127,26 @@ func (h *FileReadHandler) ServeTFTP(requestedPath string, rf io.ReaderFrom) erro
 	// Validate the path securely
 	realPath, err := isValidPath(h.Root, requestedPath)
 	if err != nil {
-		if errors.Is(err, errInvalidPath) {
+		switch {
+		case errors.Is(err, errInvalidPath):
 			return errAccessViolation
-		} else if os.IsNotExist(err) {
+		case os.IsNotExist(err):
 			return errFileNotFound
+		default:
+			return errors.New("cannot access file")
 		}
-		return errors.New("cannot access file")
 	}
 
 	file, err := os.Open(realPath)
 	if err != nil {
-		if os.IsNotExist(err) {
+		switch {
+		case os.IsNotExist(err):
 			return errFileNotFound
-		} else if os.IsPermission(err) {
+		case os.IsPermission(err):
 			return errors.New("permission denied")
+		default:
+			return errors.New("cannot open file")
 		}
-		return errors.New("cannot open file")
 	}
 	defer file.Close()
 

@@ -201,6 +201,8 @@ func (s *dserver6) dhcpHandler(conn net.PacketConn, peer net.Addr, m dhcpv6.DHCP
 // the root.
 func tftpReadHandler(fsys fs.FS) func(string, io.ReaderFrom) error {
 	return func(name string, rf io.ReaderFrom) error {
+		// PXE clients ask for "/pxelinux.0"; fs.FS names have no leading
+		// slash, and os.Root rejects one as escaping the root.
 		f, err := fsys.Open(strings.TrimLeft(name, "/"))
 		if err != nil {
 			log.Println(err)
