@@ -116,7 +116,19 @@ func clonetree(tree string) error {
 	return nil
 }
 
+// validPackageName reports whether p names a file directly inside the package
+// directory. Dependency lists come from the package server, so the names in
+// them are not trusted: anything but a plain file name reaches outside
+// tczLocalPackageDir once it is joined onto it.
+func validPackageName(p string) bool {
+	return p != "" && p != "." && p != ".." && !strings.Contains(p, "/")
+}
+
 func fetch(p string) error {
+	if !validPackageName(p) {
+		return fmt.Errorf("package name %q is not a plain file name: %w", p, os.ErrInvalid)
+	}
+
 	fullpath := filepath.Join(tczLocalPackageDir, p)
 	packageName := filepath.Join(tczServerDir, p)
 
