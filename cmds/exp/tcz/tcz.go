@@ -119,9 +119,11 @@ func clonetree(tree string) error {
 // validPackageName reports whether p names a file directly inside the package
 // directory. Dependency lists come from the package server, so the names in
 // them are not trusted: anything but a plain file name reaches outside
-// tczLocalPackageDir once it is joined onto it.
+// tczLocalPackageDir once it is joined onto it. A leading "." is refused
+// outright rather than just "." and ".."; no real package name starts with
+// one, so there is no reason to work out which of them traverse.
 func validPackageName(p string) bool {
-	return p != "" && p != "." && p != ".." && !strings.Contains(p, "/")
+	return p != "" && !strings.HasPrefix(p, ".") && !strings.Contains(p, "/")
 }
 
 func fetch(p string) error {
