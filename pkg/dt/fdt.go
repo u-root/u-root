@@ -118,6 +118,29 @@ func (fdt *FDT) readHeader(f io.ReadSeeker) error {
 	if h.TotalSize > MaxTotalSize {
 		return fmt.Errorf("FDT too large, %d > %d", h.TotalSize, MaxTotalSize)
 	}
+	if h.TotalSize < uint32(unsafe.Sizeof(*h)) {
+		return fmt.Errorf("FDT total size must cover the header, %#x < %#x",
+			h.TotalSize, unsafe.Sizeof(*h))
+	}
+	// The offsets and sizes below come from the blob being parsed and are
+	// used to seek and to size allocations, so every block must lie inside
+	// the blob the header describes. The subtractions cannot wrap because
+	// the offset is compared against TotalSize first.
+	if h.OffMemRsvmap > h.TotalSize {
+		return fmt.Errorf(
+			"memory reservation block strays past the end of the FDT, %#x > %#x",
+			h.OffMemRsvmap, h.TotalSize)
+	}
+	if h.OffDtStruct > h.TotalSize || h.SizeDtStruct > h.TotalSize-h.OffDtStruct {
+		return fmt.Errorf(
+			"struct block strays past the end of the FDT, %#x + %#x > %#x",
+			h.OffDtStruct, h.SizeDtStruct, h.TotalSize)
+	}
+	if h.OffDtStrings > h.TotalSize || h.SizeDtStrings > h.TotalSize-h.OffDtStrings {
+		return fmt.Errorf(
+			"strings block strays past the end of the FDT, %#x + %#x > %#x",
+			h.OffDtStrings, h.SizeDtStrings, h.TotalSize)
+	}
 	return nil
 }
 
@@ -152,9 +175,9 @@ func (fdt *FDT) readMemoryReservationBlock(f io.ReadSeeker) error {
 // wrong order or stray past the end of the file. This function must be called
 // after readHeader and readMemoryReservationBlock.
 func (fdt *FDT) checkLayout() error {
-	memRscEnd := fdt.Header.OffMemRsvmap +
-		uint32(len(fdt.ReserveEntries)+1)*uint32(unsafe.Sizeof(ReserveEntry{}))
-	if fdt.Header.OffDtStruct < memRscEnd {
+	memRscEnd := uint64(fdt.Header.OffMemRsvmap) +
+		uint64(len(fdt.ReserveEntries)+1)*uint64(unsafe.Sizeof(ReserveEntry{}))
+	if uint64(fdt.Header.OffDtStruct) < memRscEnd {
 		return fmt.Errorf(
 			"struct block must not overlap memory reservation block, %#x < %#x",
 			fdt.Header.OffDtStruct, memRscEnd)
@@ -254,6 +277,13 @@ func (fdt *FDT) readStructBlock(f io.ReadSeeker, strs []byte) error {
 				return fmt.Errorf(
 					"property name does not having terminating null at %#x",
 					pHeader.Nameoff)
+			}
+			// r reads through a LimitedReader of SizeDtStruct bytes, so r.N
+			// never exceeds it and the subtraction cannot wrap.
+			if remain := fdt.Header.SizeDtStruct - uint32(r.N); pHeader.Len > remain {
+				return fmt.Errorf(
+					"property value is larger than the rest of the struct block, %#x > %#x",
+					pHeader.Len, remain)
 			}
 			p := Property{
 				Name:  string(strs[pHeader.Nameoff : pHeader.Nameoff+uint32(null)]),
