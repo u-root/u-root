@@ -23,6 +23,10 @@ import (
 // Pty contains all the bits and pieces needed to start and control
 // a process at the other end of a pty, as well as whatever is needed
 // to control the pty, and restore modes on exit.
+//
+// TTY is the calling process's own controlling terminal, not the pty; Run
+// relays it to Ptm and Wait restores its modes. It is nil, as is Restorer, when
+// the caller has no controlling terminal.
 type Pty struct {
 	C        *exec.Cmd
 	Ptm      *os.File

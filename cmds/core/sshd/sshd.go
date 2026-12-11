@@ -106,10 +106,10 @@ func newPTY(b []byte) (*pty.Pty, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The window size comes from the request, and it belongs on the pty the guest
-	// is getting -- not on this process's own terminal, which sshd does not have
-	// (it is started from init). Reading it from our terminal at all was what made
-	// a pty allocation impossible for a process without one.
+	// The window size comes from the request, and it belongs on the pty the
+	// session is getting, Pts. p.TTY is sshd's own controlling terminal, not the
+	// pty: setting the size there resized the wrong terminal, and p.TTY is nil
+	// when sshd runs in a session of its own with no terminal.
 	ws := termios.NewWinsize(uint16(ptyReq.Row), uint16(ptyReq.Col), uint16(ptyReq.Xpixel), uint16(ptyReq.Ypixel))
 	dprintf("newPTY: Set winsizes to %v", ws)
 	if err := termios.SetWinSize(p.Pts.Fd(), ws); err != nil {

@@ -84,9 +84,10 @@ func TestRunRestoreTTYMode(t *testing.T) {
 }
 
 // A process without a controlling terminal can still allocate a pty. This is not
-// an edge case: u-root's sshd is started from init, has no terminal of its own,
-// and must be able to give one to the commands it runs. Before callerTerminal,
-// pty.New failed outright with ENXIO on /dev/tty and sshd refused every pty-req.
+// an edge case: a daemon usually runs in a session of its own with no terminal,
+// and an sshd run that way must still be able to give one to the commands it
+// runs. Before callerTerminal, pty.New failed outright with ENXIO on /dev/tty
+// and such an sshd refused every pty-req.
 func TestNewWithoutControllingTerminal(t *testing.T) {
 	if os.Getenv("PTY_NO_CTTY_HELPER") == "1" {
 		// In the child, which was started with Setsid and so has no controlling
@@ -129,9 +130,9 @@ func TestCallerTerminalDistinguishesMissingFromBroken(t *testing.T) {
 }
 
 // A process with no controlling terminal can still run a command on a pty. That
-// is the daemon's path -- u-root's sshd is one -- and it used to be impossible
-// because New refused before /dev/ptmx was opened. Start borrows nothing, Run
-// relays nothing, and Wait has nothing to restore.
+// is the daemon's path -- an sshd in a session of its own is one -- and it used
+// to be impossible because New refused before /dev/ptmx was opened. Start
+// borrows nothing, Run relays nothing, and Wait has nothing to restore.
 func TestCommandWithoutCallerTerminal(t *testing.T) {
 	p, err := New()
 	if err != nil {

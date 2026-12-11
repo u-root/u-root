@@ -282,12 +282,13 @@ func TestSessionRun(t *testing.T) {
 
 // A session that asks for a pty must get one. This is the path that was broken:
 // pkg/pty refused to allocate a pty unless the *caller* had a controlling
-// terminal, and sshd, started from init, never has one, so every pty-req was
-// answered with a refusal and the client printed "PTY allocation request failed".
+// terminal, and an sshd running in a session of its own, as a daemon usually
+// does, has none, so every pty-req was answered with a refusal and the client
+// printed "PTY allocation request failed".
 //
 // It speaks to the channel rather than using ssh.Session, for two reasons. A
 // session sends its request with wantReply and this server closes the channel
-// before replying to it -- a separate defect, k4s #6 -- so a Session cannot see
+// before replying to it -- a separate defect -- so a Session cannot see
 // the answer. And the answer is the whole subject here: the reply to pty-req is
 // what changed from false to true.
 func TestSessionRequestPty(t *testing.T) {
@@ -339,7 +340,7 @@ func TestSessionRequestPty(t *testing.T) {
 	// a command on the pty to prove the pty is usable, but checks its output only
 	// when there is any: runCommand returns as soon as the command exits and does
 	// not drain the relay before closing the channel, so `tty`'s one line can be
-	// lost. That is k4s #6's family of problems, not this fix's.
+	// lost. That belongs to the same separate defect, not to this fix.
 	out, _ := io.ReadAll(ch)
 	if len(out) > 0 && !strings.Contains(string(out), "/dev/pts/") {
 		t.Errorf("a pty session printed %q, want a /dev/pts/ name in it", string(out))
