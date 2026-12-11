@@ -212,6 +212,35 @@ func TestCallerTerminalOnAFileThatIsNotATerminal(t *testing.T) {
 	}
 }
 
+// Any other failure to open the terminal is reported rather than taken for an
+// absent one. A directory cannot be opened for writing, so this reaches the same
+// branch that reports ENODEV, which the kernel cannot be made to return on demand.
+func TestCallerTerminalReportsOtherOpenErrors(t *testing.T) {
+	tty, restorer, err := callerTerminal(t.TempDir())
+	if !errors.Is(err, syscall.EISDIR) {
+		t.Errorf("callerTerminal on a directory: err = %v, want EISDIR", err)
+	}
+	if tty != nil || restorer != nil {
+		t.Errorf("callerTerminal on a directory = %v, %v, want nil, nil", tty, restorer)
+	}
+}
+
+// Start reports a command that cannot be started. With no caller terminal there
+// is nothing to put back; the child in TestCommandWithCallerTerminal checks that
+// a caller's terminal is restored when there is one.
+func TestStartMissingCommand(t *testing.T) {
+	p, err := New()
+	if err != nil {
+		t.Skipf("cannot allocate a pty here: %v", err)
+	}
+	defer p.Ptm.Close()
+	defer p.Pts.Close()
+	p.Command("/nonexistent/command")
+	if err := p.Start(); err == nil {
+		t.Fatal("Start of a command that does not exist returned no error")
+	}
+}
+
 // The other polarity of callerTerminal: a process that *does* have a controlling
 // terminal. CI has none, so the child is given one -- a pty is allocated here and
 // the child is started as a session leader with that pty as its controlling
@@ -235,6 +264,33 @@ func TestCommandWithCallerTerminal(t *testing.T) {
 		p.Command("echo", "ctty-ok")
 		if err := p.Run(); err != nil {
 			fmt.Printf("Run: %v\n", err)
+			os.Exit(1)
+		}
+
+		// A command that cannot start must leave the terminal as Start found it,
+		// not in the raw mode Start put it in before trying.
+		q, err := New()
+		if err != nil {
+			fmt.Printf("second New: %v\n", err)
+			os.Exit(1)
+		}
+		before, err := q.TTY.Get()
+		if err != nil {
+			fmt.Printf("Get before Start: %v\n", err)
+			os.Exit(1)
+		}
+		q.Command("/nonexistent/command")
+		if err := q.Start(); err == nil {
+			fmt.Printf("Start of a command that does not exist returned no error\n")
+			os.Exit(1)
+		}
+		after, err := q.TTY.Get()
+		if err != nil {
+			fmt.Printf("Get after Start: %v\n", err)
+			os.Exit(1)
+		}
+		if !reflect.DeepEqual(before, after) {
+			fmt.Printf("a failed Start left the terminal at %+v, want %+v\n", after, before)
 			os.Exit(1)
 		}
 		os.Exit(0)
