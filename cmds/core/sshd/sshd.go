@@ -20,6 +20,7 @@ import (
 	"github.com/mdlayher/vsock"
 	"github.com/pkg/sftp"
 	"github.com/u-root/u-root/pkg/pty"
+	"github.com/u-root/u-root/pkg/termios"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -105,16 +106,13 @@ func newPTY(b []byte) (*pty.Pty, error) {
 	if err != nil {
 		return nil, err
 	}
-	ws, err := p.TTY.GetWinSize()
-	if err != nil {
-		return nil, err
-	}
-	ws.Row = uint16(ptyReq.Row)
-	ws.Ypixel = uint16(ptyReq.Ypixel)
-	ws.Col = uint16(ptyReq.Col)
-	ws.Xpixel = uint16(ptyReq.Xpixel)
+	// The window size comes from the request, and it belongs on the pty the
+	// session is getting, Pts. p.TTY is sshd's own controlling terminal, not the
+	// pty: setting the size there resized the wrong terminal, and p.TTY is nil
+	// when sshd runs in a session of its own with no terminal.
+	ws := termios.NewWinsize(uint16(ptyReq.Row), uint16(ptyReq.Col), uint16(ptyReq.Xpixel), uint16(ptyReq.Ypixel))
 	dprintf("newPTY: Set winsizes to %v", ws)
-	if err := p.TTY.SetWinSize(ws); err != nil {
+	if err := termios.SetWinSize(p.Pts.Fd(), ws); err != nil {
 		return nil, err
 	}
 	dprintf("newPTY: set TERM to %q", ptyReq.TERM)

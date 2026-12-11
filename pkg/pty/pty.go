@@ -23,6 +23,10 @@ import (
 // Pty contains all the bits and pieces needed to start and control
 // a process at the other end of a pty, as well as whatever is needed
 // to control the pty, and restore modes on exit.
+//
+// TTY is the calling process's own controlling terminal, not the pty; Run
+// relays it to Ptm and Wait restores its modes. It is nil, as is Restorer, when
+// the caller has no controlling terminal.
 type Pty struct {
 	C        *exec.Cmd
 	Ptm      *os.File
@@ -47,24 +51,35 @@ func (p *Pty) Command(cmd string, args ...string) {
 // window size and other variables as needed. It does not
 // block.
 func (p *Pty) Start() error {
-	tty, err := termios.New()
+	// A process without a controlling terminal has no settings to lend the pty
+	// and nothing to restore afterwards; it can still run a command on one. See
+	// callerTerminal.
+	tty, _, err := callerTerminal("/dev/tty")
 	if err != nil {
 		return err
 	}
-
-	if p.WS, err = tty.GetWinSize(); err != nil {
-		return err
-	}
-
-	if p.Restorer, err = tty.Raw(); err != nil {
-		return err
+	if tty != nil {
+		defer tty.Close()
+		if p.WS, err = tty.GetWinSize(); err != nil {
+			return err
+		}
+		if p.Restorer, err = tty.Raw(); err != nil {
+			return err
+		}
 	}
 
 	if err := p.C.Start(); err != nil {
-		tty.Set(p.Restorer)
+		if tty != nil {
+			tty.Set(p.Restorer)
+		}
 		return err
 	}
 	p.Kid = p.C.Process.Pid
+
+	// With no caller terminal there is no size to copy, and the pty keeps its own.
+	if p.WS == nil {
+		return nil
+	}
 
 	// We make a good faith effort to set the
 	// WinSize of the Pts, but it's not a deal breaker
@@ -81,6 +96,12 @@ func (p *Pty) Start() error {
 func (p *Pty) Run() error {
 	if err := p.Start(); err != nil {
 		return err
+	}
+
+	// With no controlling terminal there is nothing to relay the pty to, so the
+	// command's output is left on Ptm for the caller to read.
+	if p.TTY == nil {
+		return p.Wait()
 	}
 
 	go io.Copy(p.TTY, p.Ptm)
@@ -105,6 +126,8 @@ func (p *Pty) Run() error {
 // Wait waits for a previously started command to finish, and restores the
 // tty mode when it is done.
 func (p *Pty) Wait() error {
-	defer p.TTY.Set(p.Restorer)
+	if p.TTY != nil && p.Restorer != nil {
+		defer p.TTY.Set(p.Restorer)
+	}
 	return p.C.Wait()
 }
