@@ -72,13 +72,16 @@ func (p *Pty) Start() error {
 	}
 	p.Kid = p.C.Process.Pid
 
+	// With no caller terminal there is no size to copy, and the pty keeps its own.
+	if p.WS == nil {
+		return nil
+	}
+
 	// We make a good faith effort to set the
 	// WinSize of the Pts, but it's not a deal breaker
 	// if we can't do it.
-	if p.WS != nil {
-		if err := termios.SetWinSize(p.Pts.Fd(), p.WS); err != nil {
-			fmt.Fprintf(p.C.Stderr, "SetWinSize of Pts: %v", err)
-		}
+	if err := termios.SetWinSize(p.Pts.Fd(), p.WS); err != nil {
+		fmt.Fprintf(p.C.Stderr, "SetWinSize of Pts: %v", err)
 	}
 
 	return nil
@@ -93,24 +96,26 @@ func (p *Pty) Run() error {
 
 	// With no controlling terminal there is nothing to relay the pty to, so the
 	// command's output is left on Ptm for the caller to read.
-	if p.TTY != nil {
-		go io.Copy(p.TTY, p.Ptm)
-
-		// The 1 byte for IO may seem weird, but ptys are for human interaction
-		// and, let's face it, we don't all type fast.
-		go func() {
-			var data [1]byte
-			for {
-				if _, err := p.TTY.Read(data[:]); err != nil {
-					return
-				}
-				// Log the error but it may be transient.
-				if _, err := p.Ptm.Write(data[:]); err != nil {
-					fmt.Fprintf(p.C.Stderr, "Error writing input to ptm: %v: give up\n", err)
-				}
-			}
-		}()
+	if p.TTY == nil {
+		return p.Wait()
 	}
+
+	go io.Copy(p.TTY, p.Ptm)
+
+	// The 1 byte for IO may seem weird, but ptys are for human interaction
+	// and, let's face it, we don't all type fast.
+	go func() {
+		var data [1]byte
+		for {
+			if _, err := p.TTY.Read(data[:]); err != nil {
+				return
+			}
+			// Log the error but it may be transient.
+			if _, err := p.Ptm.Write(data[:]); err != nil {
+				fmt.Fprintf(p.C.Stderr, "Error writing input to ptm: %v: give up\n", err)
+			}
+		}
+	}()
 	return p.Wait()
 }
 
