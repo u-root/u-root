@@ -23,7 +23,12 @@ import (
 func callerTerminal(dev string) (*termios.TTYIO, *termios.Termios, error) {
 	tty, err := termios.NewWithDev(dev)
 	if err != nil {
-		if errors.Is(err, syscall.ENXIO) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENODEV) {
+		// ENXIO is what opening /dev/tty returns to a process with no
+		// controlling terminal (on Linux, tty_open_current_tty). ENOENT means
+		// there is no /dev/tty to open, so no terminal can be reached either.
+		// Anything else, ENODEV included, is a terminal that exists and is
+		// broken, and is reported.
+		if errors.Is(err, syscall.ENXIO) || errors.Is(err, syscall.ENOENT) {
 			return nil, nil, nil
 		}
 		return nil, nil, err
