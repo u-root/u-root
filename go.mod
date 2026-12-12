@@ -32,6 +32,7 @@ require (
 	github.com/orangecms/go-framebuffer v0.0.0-20200613202404-a0700d90c330
 	github.com/packetcap/go-pcap v0.0.0-20240528124601-8c87ecf5dbc5
 	github.com/pierrec/lz4/v4 v4.1.22
+	github.com/pin/tftp/v3 v3.2.0
 	github.com/pkg/sftp v1.13.9
 	github.com/rck/unit v0.0.3
 	github.com/rekby/gpt v0.0.0-20200219180433-a930afbc6edc

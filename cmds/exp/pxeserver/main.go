@@ -13,11 +13,15 @@ import (
 	"bytes"
 	"flag"
 	"fmt"
+	"io"
+	"io/fs"
 	"log"
 	"math"
 	"net"
 	"net/http"
+	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,7 +29,7 @@ import (
 	"github.com/insomniacslk/dhcp/dhcpv4/server4"
 	"github.com/insomniacslk/dhcp/dhcpv6"
 	"github.com/insomniacslk/dhcp/dhcpv6/server6"
-	"pack.ag/tftp"
+	"github.com/pin/tftp/v3"
 
 	// To build the dependencies of this package with TinyGo, we need to include
 	// the cpuid package, since tinygo does not support the asm code in the
@@ -192,6 +196,28 @@ func (s *dserver6) dhcpHandler(conn net.PacketConn, peer net.Addr, m dhcpv6.DHCP
 	log.Printf("DHCPv6 request successfully handled, reply: %v", reply.Summary())
 }
 
+// tftpReadHandler returns a TFTP read handler serving files from fsys. Given
+// an os.Root's FS, ".." elements and symlinks cannot reach files outside of
+// the root.
+func tftpReadHandler(fsys fs.FS) func(string, io.ReaderFrom) error {
+	return func(name string, rf io.ReaderFrom) error {
+		// PXE clients ask for "/pxelinux.0"; fs.FS names have no leading
+		// slash, and os.Root rejects one as escaping the root.
+		f, err := fsys.Open(strings.TrimLeft(name, "/"))
+		if err != nil {
+			log.Println(err)
+			return fmt.Errorf("file %q does not exist", name)
+		}
+		defer f.Close()
+
+		_, err = rf.ReadFrom(f)
+		if err != nil {
+			log.Println(err)
+		}
+		return err
+	}
+}
+
 func main() {
 	flag.Parse()
 
@@ -210,20 +236,24 @@ func main() {
 
 	var wg sync.WaitGroup
 	if len(*tftpDir) != 0 {
+		root, err := os.OpenRoot(*tftpDir)
+		if err != nil {
+			log.Fatalf("Could not open TFTP directory: %v", err)
+		}
 		wg.Go(func() {
-			server, err := tftp.NewServer(fmt.Sprintf(":%d", *tftpPort))
-			if err != nil {
-				log.Fatalf("Could not start TFTP server: %v", err)
-			}
+			server := tftp.NewServer(tftpReadHandler(root.FS()), nil)
 
 			log.Println("starting file server")
-			server.ReadHandler(tftp.FileServer(*tftpDir))
-			log.Fatal(server.ListenAndServe())
+			log.Fatal(server.ListenAndServe(fmt.Sprintf(":%d", *tftpPort)))
 		})
 	}
 	if len(*httpDir) != 0 {
+		root, err := os.OpenRoot(*httpDir)
+		if err != nil {
+			log.Fatalf("Could not open HTTP directory: %v", err)
+		}
 		wg.Go(func() {
-			http.Handle("/", http.FileServer(http.Dir(*httpDir)))
+			http.Handle("/", http.FileServerFS(root.FS()))
 			log.Fatal(http.ListenAndServe(fmt.Sprintf(":%d", *httpPort), nil))
 		})
 	}
