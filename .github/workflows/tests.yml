@@ -42,6 +42,11 @@ jobs:
             vmarch: 'arm64'
             pattern: 'integration/generic-tests/universalpayload_arm64_test.go'
 
+          # Only run UPL RISCV64 test with VM arch riscv64 for now.
+          - go-version: '1.27.x'
+            vmarch: 'riscv64'
+            pattern: 'integration/generic-tests/universalpayload_riscv64_test.go'
+
           # riscv64 only runs the kexec tests for now; the rest of
           # generic-tests needs networking features the riscv64 vmtest
           # kernel does not have.

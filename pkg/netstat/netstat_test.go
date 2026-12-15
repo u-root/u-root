@@ -687,3 +687,29 @@ func checkFileDependencies(files ...string) bool {
 	}
 	return true
 }
+
+func TestNewSocketWithoutUDPLite(t *testing.T) {
+	// Linux 7.1 removed UDP-Lite, and with it /proc/net/udplite{,6}.
+	saved := netstat.ProcnetPath
+	netstat.ProcnetPath = t.TempDir()
+	t.Cleanup(func() { netstat.ProcnetPath = saved })
+
+	output, err := netstat.NewOutput(netstat.FmtFlags{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, prot := range []netstat.Protocol{netstat.PROT_UDPL, netstat.PROT_UDPL6} {
+		sock, err := netstat.NewSocket(prot)
+		if err != nil {
+			t.Fatalf("NewSocket(%s) = %v, want no sockets and no error", prot, err)
+		}
+		if _, err := sock.SocketsString(false, true, output); err != nil {
+			t.Errorf("SocketsString for %s: %v", prot, err)
+		}
+	}
+
+	// Other protocols still report a missing file.
+	if _, err := netstat.NewSocket(netstat.PROT_TCP); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("NewSocket(tcp) = %v, want %v", err, os.ErrNotExist)
+	}
+}

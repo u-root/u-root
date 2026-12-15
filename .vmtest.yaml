@@ -72,3 +72,34 @@ arm64:
     template: "{{.uplfit}}"
     files:
       uplfit: "/UplFitARM64.fit"
+
+riscv64:
+  VMTEST_QEMU:
+    container: "ghcr.io/hugelgupf/vmtest/qemu:main@sha256:d5b3d31f39edb6394d20bdd76027512f956d78af9c6e49ecf2ab9ab59944638a"
+    template: "{{.qemu}}/bin/qemu-system-riscv64 -M virt -cpu rv64 -m 1G -L {{.qemu}}/pc-bios"
+    directories:
+      qemu: "/zqemu"
+
+  VMTEST_KERNEL:
+    container: "ghcr.io/u-root/u-root/test-kernel-riscv64@sha256:9b6fcec2882ec3e1c35c7828caa6f8fdf960b233aa8e8be6d846c6c789571d2e"
+    template: "{{.Image}}"
+    files:
+      Image: "/Image"
+
+  UEFI_CODE:
+    container: "ghcr.io/u-root/u-root/test-ovmf-riscv64@sha256:2aace2f7978d8eb5e40d1c03e67703ed2a9e6e1534ebe63615415576ed8c4a9d"
+    template: "{{.code}}"
+    files:
+      code: "/RISCV_VIRT_CODE.fd"
+
+  UEFI_VARS:
+    container: "ghcr.io/u-root/u-root/test-ovmf-riscv64@sha256:2aace2f7978d8eb5e40d1c03e67703ed2a9e6e1534ebe63615415576ed8c4a9d"
+    template: "{{.vars}}"
+    files:
+      vars: "/RISCV_VIRT_VARS.fd"
+
+  UROOT_TEST_UPLFIT:
+    container: "ghcr.io/u-root/u-root/test-upl-fit-riscv64@sha256:ccf2fc1dda0847a33716a83a9ac1ddd13ae6e9a60e5dbe82b99f71483351ed26"
+    template: "{{.uplfit}}"
+    files:
+      uplfit: "/UplFitRISCV64.fit"

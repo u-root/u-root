@@ -64,6 +64,10 @@ func (n *NetSockets) readData() error {
 	path := path.Join(ProcnetPath, n.Protocol.String())
 
 	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) && (n.Protocol == PROT_UDPL || n.Protocol == PROT_UDPL6) {
+		// Linux 7.1 removed UDP-Lite and its /proc files: there are no such sockets.
+		return nil
+	}
 	if err != nil {
 		return err
 	}

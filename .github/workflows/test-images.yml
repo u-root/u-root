@@ -14,6 +14,7 @@ on:
       - '.circleci/images/ovmf-riscv64/*'
       - '.circleci/images/upl-fit-amd64/*'
       - '.circleci/images/upl-fit-arm64/*'
+      - '.circleci/images/upl-fit-riscv64/*'
       - '.github/workflows/test-images.yml'
     branches: ['main']
   pull_request:
@@ -29,6 +30,7 @@ on:
       - '.circleci/images/ovmf-arm64/*'
       - '.circleci/images/upl-fit-amd64/*'
       - '.circleci/images/upl-fit-arm64/*'
+      - '.circleci/images/upl-fit-riscv64/*'
       - '.github/workflows/test-images.yml'
     branches: ['main']
 
@@ -49,7 +51,7 @@ jobs:
 
     strategy:
       matrix:
-        image: ['kernel-amd64', 'kernel-arm', 'kernel-arm64', 'kernel-riscv64', 'uefipayload-amd64', 'multiboot-test-kernel-amd64', 'ovmf-amd64', 'ovmf-arm64', 'ovmf-riscv64', 'upl-fit-amd64', 'upl-fit-arm64']
+        image: ['kernel-amd64', 'kernel-arm', 'kernel-arm64', 'kernel-riscv64', 'uefipayload-amd64', 'multiboot-test-kernel-amd64', 'ovmf-amd64', 'ovmf-arm64', 'ovmf-riscv64', 'upl-fit-amd64', 'upl-fit-arm64', 'upl-fit-riscv64']
 
     steps:
       - name: Checkout repository
