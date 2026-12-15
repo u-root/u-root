@@ -16,13 +16,16 @@ type conn struct {
 	// this is the same allocator used in packet manager
 	alloc      *allocator
 	sync.Mutex // used to serialise writes to sendPacket
+
+	closeOnce  sync.Once
+	closeErr   error
 }
 
 // the orderID is used in server mode if the allocator is enabled.
 // For the client mode just pass 0.
 // It returns io.EOF if the connection is closed and
 // there are no more packets to read.
-func (c *conn) recvPacket(orderID uint32) (uint8, []byte, error) {
+func (c *conn) recvPacket(orderID uint32) (fxp, []byte, error) {
 	return recvPacket(c, c.alloc, orderID)
 }
 
@@ -36,12 +39,17 @@ func (c *conn) sendPacket(m encoding.BinaryMarshaler) error {
 func (c *conn) Close() error {
 	c.Lock()
 	defer c.Unlock()
-	return c.WriteCloser.Close()
+	c.closeOnce.Do(func() {
+		c.closeErr = c.WriteCloser.Close()
+	})
+	return c.closeErr
 }
 
 type clientConn struct {
 	conn
 	wg sync.WaitGroup
+
+	wait func() error // if non-nil, call this during Wait() to get a possible remote status error.
 
 	sync.Mutex                          // protects inflight
 	inflight   map[uint32]chan<- result // outstanding requests
@@ -55,6 +63,27 @@ type clientConn struct {
 // goroutines.
 func (c *clientConn) Wait() error {
 	<-c.closed
+
+	if c.wait == nil {
+		// Only return this error if c.wait won't return something more useful.
+		return c.err
+	}
+
+	if err := c.wait(); err != nil {
+
+		// TODO: when https://github.com/golang/go/issues/35025 is fixed,
+		// we can remove this if block entirely.
+		// Right now, it’s always going to return this, so it is not useful.
+		// But we have this code here so that as soon as the ssh library is updated,
+		// we can return a possibly more useful error.
+		if err.Error() == "ssh: session not started" {
+			return c.err
+		}
+
+		return err
+	}
+
+	// c.wait returned no error; so, let's return something maybe more useful.
 	return c.err
 }
 
@@ -98,7 +127,7 @@ func (c *clientConn) putChannel(ch chan<- result, sid uint32) bool {
 	select {
 	case <-c.closed:
 		// already closed with broadcastErr, return error on chan.
-		ch <- result{err: ErrSSHFxConnectionLost}
+		ch <- result{err: connectionLostError(c.err)}
 		return false
 	default:
 	}
@@ -119,7 +148,7 @@ func (c *clientConn) getChannel(sid uint32) (chan<- result, bool) {
 
 // result captures the result of receiving the a packet from the server
 type result struct {
-	typ  byte
+	typ  fxp
 	data []byte
 	err  error
 }
@@ -129,7 +158,7 @@ type idmarshaler interface {
 	encoding.BinaryMarshaler
 }
 
-func (c *clientConn) sendPacket(ctx context.Context, ch chan result, p idmarshaler) (byte, []byte, error) {
+func (c *clientConn) sendPacket(ctx context.Context, ch chan result, p idmarshaler) (fxp, []byte, error) {
 	if cap(ch) < 1 {
 		ch = make(chan result, 1)
 	}
@@ -166,7 +195,13 @@ func (c *clientConn) broadcastErr(err error) {
 	c.Lock()
 	defer c.Unlock()
 
-	bcastRes := result{err: ErrSSHFxConnectionLost}
+	select {
+	case <-c.closed:
+		return
+	default:
+	}
+
+	bcastRes := result{err: connectionLostError(err)}
 	for sid, ch := range c.inflight {
 		ch <- bcastRes
 
@@ -178,6 +213,13 @@ func (c *clientConn) broadcastErr(err error) {
 
 	c.err = err
 	close(c.closed)
+}
+
+func connectionLostError(err error) error {
+	if err == nil {
+		return ErrSSHFxConnectionLost
+	}
+	return fmt.Errorf("%w: %w", ErrSSHFxConnectionLost, err)
 }
 
 type serverConn struct {
