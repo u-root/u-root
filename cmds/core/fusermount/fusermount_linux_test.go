@@ -8,6 +8,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -103,6 +104,49 @@ func TestMountPointOKNeedsWriteAccess(t *testing.T) {
 	}
 	if err := MountPointOK(dir); err != nil {
 		t.Errorf("MountPointOK(%q) = %v, want nil", dir, err)
+	}
+}
+
+func TestOwnedFUSEMount(t *testing.T) {
+	const mountinfo = `21 26 0:20 / /sys rw,nosuid,nodev,noexec,relatime shared:7 - sysfs sysfs rw
+30 26 0:27 / /tmp rw,nosuid,nodev shared:11 - tmpfs tmpfs rw,inode64,user_id=1000
+40 26 0:41 / /mnt/fuse rw,nosuid,nodev,relatime - fuse /dev/fuse rw,user_id=1000,group_id=1000
+41 26 0:42 / /mnt/other rw,nosuid,nodev,relatime - fuse.sshfs sshfs rw,user_id=1001,group_id=1001
+42 26 0:43 / /mnt/blk rw,relatime - fuseblk /dev/sdb rw,user_id=1000
+`
+	tab := []struct {
+		n    string
+		mnt  string
+		uid  int
+		want bool
+	}{
+		{n: "own fuse mount", mnt: "/mnt/fuse", uid: 1000, want: true},
+		{n: "own fuse.sshfs mount", mnt: "/mnt/other", uid: 1001, want: true},
+		{n: "own fuseblk mount", mnt: "/mnt/blk", uid: 1000, want: true},
+		{n: "fuse mount of another user", mnt: "/mnt/other", uid: 1000, want: false},
+		{n: "not a fuse mount", mnt: "/tmp", uid: 1000, want: false},
+		{n: "not a mountpoint", mnt: "/mnt", uid: 1000, want: false},
+	}
+
+	for _, v := range tab {
+		t.Run(v.n, func(t *testing.T) {
+			if got := ownedFUSEMount(strings.NewReader(mountinfo), v.mnt, v.uid); got != v.want {
+				t.Errorf("ownedFUSEMount(%q, %d) = %v, want %v", v.mnt, v.uid, got, v.want)
+			}
+		})
+	}
+}
+
+func TestUmountRefusesForeignMount(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root may unmount any filesystem")
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := umount(dir, false); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("umount(%q) = %v, want %v", dir, err, os.ErrPermission)
 	}
 }
 

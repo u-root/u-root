@@ -25,13 +25,16 @@
 package main
 
 import (
+	"bufio"
 	"flag"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -50,10 +53,57 @@ var (
 
 const usage = "usage: fusermount [-u|--unmount] [-z|--lazy] [-v|--verbose] <mountpoint>"
 
+// ownedFUSEMount reports whether mountinfo records mnt as a FUSE mount point
+// that uid mounted. doMount passes the caller as user_id=, so the super
+// options the kernel keeps for a mount are the record of who owns it. A mount
+// point holding a character mountinfo escapes, such as a space, never matches
+// and is refused.
+func ownedFUSEMount(mountinfo io.Reader, mnt string, uid int) bool {
+	want := fmt.Sprintf("user_id=%d", uid)
+	s := bufio.NewScanner(mountinfo)
+	for s.Scan() {
+		// 36 35 98:0 /root /mnt rw,noatime optional - fstype source super-options
+		pre, post, ok := strings.Cut(s.Text(), " - ")
+		if !ok {
+			continue
+		}
+		fields, opts := strings.Fields(pre), strings.Fields(post)
+		if len(fields) < 5 || len(opts) < 3 || fields[4] != mnt {
+			continue
+		}
+		if fstype, _, _ := strings.Cut(opts[0], "."); fstype != "fuse" && fstype != "fuseblk" {
+			continue
+		}
+		if slices.Contains(strings.Split(opts[2], ","), want) {
+			return true
+		}
+	}
+	return false
+}
+
 func umount(n string, lazy bool) error {
 	// we're not doing all the folderol of standard
 	// fusermount for euid() == 0.
 	// Let's see how that works out.
+	//
+	// As in fusermount(1), a non-root user may only unmount a FUSE
+	// filesystem they mounted themselves. Without the check any local user
+	// can detach any mount on the system.
+	if uid := unix.Getuid(); uid != 0 {
+		abs, err := filepath.Abs(n)
+		if err != nil {
+			return err
+		}
+		mountinfo, err := os.Open("/proc/self/mountinfo")
+		if err != nil {
+			return err
+		}
+		defer mountinfo.Close()
+		if !ownedFUSEMount(mountinfo, abs, uid) {
+			return fmt.Errorf("%q is not a FUSE mountpoint mounted by uid %d: %w", n, uid, os.ErrPermission)
+		}
+	}
+
 	flags := 0
 	if lazy {
 		flags |= unix.MNT_DETACH
