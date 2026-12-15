@@ -143,7 +143,7 @@ func RunCommands(debug func(string, ...any), commands ...*exec.Cmd) int {
 				for _, tty := range ttys {
 					tty.Close()
 				}
-				cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+				defaultStdio(cmd)
 			} else {
 				// Create PTY for the command
 				ptmx, pts, err := pty.NewPTMS()
@@ -322,8 +322,8 @@ func RunCommands(debug func(string, ...any), commands ...*exec.Cmd) int {
 				continue
 			}
 		} else {
-			// No multi-TTY, use default I/O
-			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+			// Preserve caller-configured streams and only default nil ones.
+			defaultStdio(cmd)
 		}
 
 		// Clear tty environment variables and restore clean environment
@@ -353,4 +353,16 @@ func RunCommands(debug func(string, ...any), commands ...*exec.Cmd) int {
 		}
 	}
 	return cmdCount
+}
+
+func defaultStdio(cmd *exec.Cmd) {
+	if cmd.Stdin == nil {
+		cmd.Stdin = os.Stdin
+	}
+	if cmd.Stdout == nil {
+		cmd.Stdout = os.Stdout
+	}
+	if cmd.Stderr == nil {
+		cmd.Stderr = os.Stderr
+	}
 }
