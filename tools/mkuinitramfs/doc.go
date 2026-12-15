@@ -59,6 +59,27 @@
 //		github.com/u-root/u-root/cmds/core/...@main \
 //		perkeep.org/cmd/pk@latest
 //
+// # Configs
+//
+// A name that .mkuimage.yaml defines under commands: stands for the patterns
+// it lists, which saves typing the long ones. u-root's minimal is 55 package
+// paths:
+//
+//	mkuinitramfs -o initramfs.cpio minimal
+//
+// -config picks a named build from the configs: section, taking its commands
+// and its init and shell:
+//
+//	mkuinitramfs -o initramfs.cpio -config default
+//
+// The file is the first .mkuimage.yaml in this directory or a parent, or the
+// one -config-file names. A config that asks for something this command
+// cannot do yet, such as build_tags or files, is refused instead of built
+// without it.
+//
+// The patterns in these files are shell globs, so cmds/core/* is every
+// command directly under core and not the ones below it.
+//
 // # When it goes wrong
 //
 // These four account for most of what people hit. The first three are not
