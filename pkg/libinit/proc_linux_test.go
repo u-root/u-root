@@ -186,35 +186,35 @@ func TestDefaultStdio(t *testing.T) {
 	customErr := &bytes.Buffer{}
 
 	tests := []struct {
-		name    string
-		stdin   io.Reader
-		stdout  io.Writer
-		stderr  io.Writer
-		wantIn  io.Reader
-		wantOut io.Writer
-		wantErr io.Writer
+		name       string
+		stdin      io.Reader
+		stdout     io.Writer
+		stderr     io.Writer
+		wantStdin  io.Reader
+		wantStdout io.Writer
+		wantStderr io.Writer
 	}{
 		{
-			name:    "All nil defaults to os streams",
-			wantIn:  os.Stdin,
-			wantOut: os.Stdout,
-			wantErr: os.Stderr,
+			name:       "All nil defaults to os streams",
+			wantStdin:  os.Stdin,
+			wantStdout: os.Stdout,
+			wantStderr: os.Stderr,
 		},
 		{
-			name:    "Partial override preserves non-nil stdout",
-			stdout:  customOut,
-			wantIn:  os.Stdin,
-			wantOut: customOut,
-			wantErr: os.Stderr,
+			name:       "Partial override preserves non-nil stdout",
+			stdout:     customOut,
+			wantStdin:  os.Stdin,
+			wantStdout: customOut,
+			wantStderr: os.Stderr,
 		},
 		{
-			name:    "All custom streams preserved",
-			stdin:   customIn,
-			stdout:  customOut,
-			stderr:  customErr,
-			wantIn:  customIn,
-			wantOut: customOut,
-			wantErr: customErr,
+			name:       "All custom streams preserved",
+			stdin:      customIn,
+			stdout:     customOut,
+			stderr:     customErr,
+			wantStdin:  customIn,
+			wantStdout: customOut,
+			wantStderr: customErr,
 		},
 	}
 
@@ -226,14 +226,14 @@ func TestDefaultStdio(t *testing.T) {
 				Stderr: tt.stderr,
 			}
 			defaultStdio(cmd)
-			if cmd.Stdin != tt.wantIn {
-				t.Errorf("cmd.Stdin = %v, want %v", cmd.Stdin, tt.wantIn)
+			if cmd.Stdin != tt.wantStdin {
+				t.Errorf("cmd.Stdin = %v, want %v", cmd.Stdin, tt.wantStdin)
 			}
-			if cmd.Stdout != tt.wantOut {
-				t.Errorf("cmd.Stdout = %v, want %v", cmd.Stdout, tt.wantOut)
+			if cmd.Stdout != tt.wantStdout {
+				t.Errorf("cmd.Stdout = %v, want %v", cmd.Stdout, tt.wantStdout)
 			}
-			if cmd.Stderr != tt.wantErr {
-				t.Errorf("cmd.Stderr = %v, want %v", cmd.Stderr, tt.wantErr)
+			if cmd.Stderr != tt.wantStderr {
+				t.Errorf("cmd.Stderr = %v, want %v", cmd.Stderr, tt.wantStderr)
 			}
 		})
 	}
