@@ -34,18 +34,29 @@ const Supported = true
 // PrepareLoad stages the ELF and firmware handoff for kexec_load. It does not
 // call kexec_load or reboot; callers retain the usual boot menu cleanup flow.
 func PrepareLoad(payload io.ReaderAt) (uintptr, kexec.Segments, error) {
+	return PrepareLoadWithImage(payload, nil)
+}
+
+// PrepareLoadWithImage also stages a one-shot in-memory EFI application.
+func PrepareLoadWithImage(payload io.ReaderAt, image *MemoryImage) (uintptr, kexec.Segments, error) {
 	if payload == nil {
 		return 0, nil, fmt.Errorf("nil CrabEFI payload")
 	}
 	// Report an unsuitable payload before probing firmware interfaces.
-	if _, err := parsePayload(payload); err != nil {
+	file, err := parsePayload(payload)
+	if err != nil {
 		return 0, nil, err
+	}
+	if image != nil {
+		if err := validateMemoryBootABI(file); err != nil {
+			return 0, nil, err
+		}
 	}
 	firmware, err := readFirmware()
 	if err != nil {
 		return 0, nil, fmt.Errorf("read firmware: %w", err)
 	}
-	return prepareLoad(payload, firmware)
+	return prepareLoadWithImage(payload, firmware, image)
 }
 
 func normalizeMemoryMap(memory kexec.MemoryMap) (kexec.MemoryMap, error) {
@@ -104,6 +115,10 @@ func inRAM(memory kexec.MemoryMap, r kexec.Range) bool {
 }
 
 func prepareLoad(payload io.ReaderAt, firmware firmwareInfo) (uintptr, kexec.Segments, error) {
+	return prepareLoadWithImage(payload, firmware, nil)
+}
+
+func prepareLoadWithImage(payload io.ReaderAt, firmware firmwareInfo, image *MemoryImage) (uintptr, kexec.Segments, error) {
 	memory, err := normalizeMemoryMap(firmware.memory)
 	if err != nil {
 		return 0, nil, err
@@ -144,8 +159,12 @@ func prepareLoad(payload io.ReaderAt, firmware firmwareInfo) (uintptr, kexec.Seg
 	if !entryValid {
 		return 0, nil, fmt.Errorf("ELF entry is not in executable file data")
 	}
-	// One additional kexec segment holds the entry code and firmware tables.
-	if len(loaded) >= unix.KEXEC_SEGMENT_MAX {
+	// One segment for the entry and tables, and optionally one for the EFI image.
+	needed := 1
+	if image != nil {
+		needed++
+	}
+	if len(loaded)+needed > unix.KEXEC_SEGMENT_MAX {
 		return 0, nil, fmt.Errorf("too many ELF load segments")
 	}
 	if _, err := mem.LoadElfSegments(payload); err != nil {
@@ -169,11 +188,19 @@ func prepareLoad(payload io.ReaderAt, firmware firmwareInfo) (uintptr, kexec.Seg
 		return 0, nil, fmt.Errorf("CrabEFI handoff %s is not in free RAM", arena)
 	}
 	mem.Phys.Insert(kexec.TypedRange{Range: arena, Type: kexec.RangeReserved})
+	var extra []handoffRecord
+	if image != nil {
+		// AvailableRAM subtracts the ELF segments as well as the reserved arena.
+		extra, err = stageMemoryImage(&mem, image)
+		if err != nil {
+			return 0, nil, err
+		}
+	}
 	if len(mem.Phys) > maxMemoryRegions {
 		return 0, nil, fmt.Errorf("too many memory regions for CrabEFI (maximum %d)", maxMemoryRegions)
 	}
 	handoffBase := uint64(arena.Start + handoffOffset)
-	tables, err := makeHandoff(mem.Phys, handoffBase, firmware.rsdp, firmware.framebuffer, firmware.smbiosEntry, firmware.smbiosData)
+	tables, err := makeHandoff(mem.Phys, handoffBase, firmware.rsdp, firmware.framebuffer, firmware.smbiosEntry, firmware.smbiosData, extra...)
 	if err != nil {
 		return 0, nil, err
 	}
