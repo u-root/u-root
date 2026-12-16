@@ -86,6 +86,10 @@ func linuxDefault(c *exec.Cmd) {
 // RunCommands returns how many commands existed and were attempted to run.
 //
 // commands must refer to absolute paths at the moment.
+//
+// Because RunCommands reaps child processes via unix.Wait4 instead of cmd.Wait,
+// non-*os.File Stdout/Stderr writers must be concurrency-safe and may finish
+// draining asynchronously after RunCommands returns.
 func RunCommands(debug func(string, ...any), commands ...*exec.Cmd) int {
 	var cmdCount int
 	for _, cmd := range commands {
@@ -143,7 +147,6 @@ func RunCommands(debug func(string, ...any), commands ...*exec.Cmd) int {
 				for _, tty := range ttys {
 					tty.Close()
 				}
-				defaultStdio(cmd)
 			} else {
 				// Create PTY for the command
 				ptmx, pts, err := pty.NewPTMS()
@@ -321,10 +324,10 @@ func RunCommands(debug func(string, ...any), commands ...*exec.Cmd) int {
 				// We handled this command completely, continue to next
 				continue
 			}
-		} else {
-			// Preserve caller-configured streams and only default nil ones.
-			defaultStdio(cmd)
 		}
+
+		// Preserve caller-configured streams and only default nil ones.
+		defaultStdio(cmd)
 
 		// Clear tty environment variables and restore clean environment
 		cmd.Env = cleanEnv
@@ -355,6 +358,8 @@ func RunCommands(debug func(string, ...any), commands ...*exec.Cmd) int {
 	return cmdCount
 }
 
+// defaultStdio fills in any nil stdio fields on cmd with the process defaults,
+// preserving caller-configured streams.
 func defaultStdio(cmd *exec.Cmd) {
 	if cmd.Stdin == nil {
 		cmd.Stdin = os.Stdin
