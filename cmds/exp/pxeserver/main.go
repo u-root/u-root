@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,6 +45,7 @@ var (
 	yourIP       = flag.String("your-ip", "192.168.0.2/24", "The one and only CIDR to give to all DHCPv4 clients")
 	rootpath     = flag.String("rootpath", "", "RootPath option to serve via DHCPv4")
 	bootfilename = flag.String("bootfilename", "pxelinux.0", "Boot file to serve via DHCPv4")
+	proxy        = flag.Bool("proxy", false, "Serve bootfilename via PXE ProxyDHCP (UDP 67 + 4011) instead of the main DHCPv4 lease")
 	inf          = flag.String("interface", "eth0", "Interface to serve DHCPv4 on")
 
 	// DHCPv6-specific
@@ -65,6 +67,7 @@ type dserver4 struct {
 	self         net.IP
 	bootfilename string
 	rootpath     string
+	proxy        bool
 }
 
 func (s *dserver4) dhcpHandler(conn net.PacketConn, peer net.Addr, m *dhcpv4.DHCPv4) {
@@ -100,7 +103,7 @@ func (s *dserver4) dhcpHandler(conn net.PacketConn, peer net.Addr, m *dhcpv4.DHC
 	if val := m.Options.Get(dhcpv4.OptionClientIdentifier); len(val) > 0 {
 		reply.UpdateOption(dhcpv4.OptGeneric(dhcpv4.OptionClientIdentifier, val))
 	}
-	if len(s.bootfilename) > 0 {
+	if len(s.bootfilename) > 0 && !s.proxy {
 		reply.BootFileName = s.bootfilename
 	}
 	if len(s.rootpath) > 0 {
@@ -128,6 +131,51 @@ func (s *dserver4) dhcpHandler(conn net.PacketConn, peer net.Addr, m *dhcpv4.DHC
 	log.Printf("Sending %v to %v", reply.Summary(), peer)
 	if _, err := conn.WriteTo(reply.ToBytes(), peer); err != nil {
 		log.Printf("Could not write %v: %v", reply, err)
+	}
+
+	if s.proxy && m.MessageType() == dhcpv4.MessageTypeDiscover && strings.HasPrefix(m.ClassIdentifier(), "PXEClient") {
+		proxyOffer, err := dhcpv4.NewReplyFromRequest(m,
+			dhcpv4.WithMessageType(dhcpv4.MessageTypeOffer),
+			dhcpv4.WithYourIP(net.IPv4zero),
+			dhcpv4.WithServerIP(s.self),
+			dhcpv4.WithOption(dhcpv4.OptServerIdentifier(s.self)),
+			dhcpv4.WithOption(dhcpv4.OptClassIdentifier("PXEClient")),
+		)
+		if err != nil {
+			log.Printf("Could not create ProxyDHCP offer for %v: %v", m, err)
+			return
+		}
+		log.Printf("Sending ProxyDHCP offer %v to %v", proxyOffer.Summary(), peer)
+		if _, err := conn.WriteTo(proxyOffer.ToBytes(), peer); err != nil {
+			log.Printf("Could not write ProxyDHCP offer %v: %v", proxyOffer, err)
+		}
+	}
+}
+
+func (s *dserver4) proxyHandler(conn net.PacketConn, peer net.Addr, m *dhcpv4.DHCPv4) {
+	log.Printf("Handling ProxyDHCP port 4011 request %v for peer %v", m, peer)
+	if m.MessageType() != dhcpv4.MessageTypeRequest {
+		return
+	}
+	if s.mac != nil && !bytes.Equal(m.ClientHWAddr, s.mac) {
+		return
+	}
+	ack, err := dhcpv4.NewReplyFromRequest(m,
+		dhcpv4.WithMessageType(dhcpv4.MessageTypeAck),
+		dhcpv4.WithServerIP(s.self),
+		dhcpv4.WithOption(dhcpv4.OptServerIdentifier(s.self)),
+		dhcpv4.WithOption(dhcpv4.OptClassIdentifier("PXEClient")),
+	)
+	if err != nil {
+		log.Printf("Could not create ProxyDHCP ACK for %v: %v", m, err)
+		return
+	}
+	if len(s.bootfilename) > 0 {
+		ack.BootFileName = s.bootfilename
+	}
+	log.Printf("Sending ProxyDHCP ACK %v to %v", ack.Summary(), peer)
+	if _, err := conn.WriteTo(ack.ToBytes(), peer); err != nil {
+		log.Printf("Could not write ProxyDHCP ACK %v: %v", ack, err)
 	}
 }
 
@@ -223,22 +271,24 @@ func main() {
 	}
 	if len(*httpDir) != 0 {
 		wg.Go(func() {
+			log.Println("starting http file server")
 			http.Handle("/", http.FileServer(http.Dir(*httpDir)))
 			log.Fatal(http.ListenAndServe(fmt.Sprintf(":%d", *httpPort), nil))
 		})
 	}
 
 	if *ipv4 {
-		wg.Go(func() {
-			s := &dserver4{
-				mac:          maca,
-				self:         net.ParseIP(*selfIP),
-				yourIP:       yourIP,
-				submask:      yourNet.Mask,
-				bootfilename: *bootfilename,
-				rootpath:     *rootpath,
-			}
+		s := &dserver4{
+			mac:          maca,
+			self:         net.ParseIP(*selfIP),
+			yourIP:       yourIP,
+			submask:      yourNet.Mask,
+			bootfilename: *bootfilename,
+			rootpath:     *rootpath,
+			proxy:        *proxy,
+		}
 
+		wg.Go(func() {
 			laddr := &net.UDPAddr{Port: dhcpv4.ServerPort}
 			server, err := server4.NewServer(*inf, laddr, s.dhcpHandler)
 			if err != nil {
@@ -248,6 +298,20 @@ func main() {
 				log.Fatal(err)
 			}
 		})
+
+		if *proxy {
+			wg.Go(func() {
+				laddr := &net.UDPAddr{Port: 4011}
+				server, err := server4.NewServer(*inf, laddr, s.proxyHandler)
+				if err != nil {
+					log.Fatal(err)
+				}
+				log.Println("starting proxydhcp server on port 4011")
+				if err := server.Serve(); err != nil {
+					log.Fatal(err)
+				}
+			})
+		}
 	}
 
 	if *ipv6 {

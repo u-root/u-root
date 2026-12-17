@@ -23,6 +23,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -51,6 +52,7 @@ var (
 	verbose     = flag.Bool("v", false, "Verbose output")
 	ipv4        = flag.Bool("ipv4", true, "use IPV4")
 	ipv6        = flag.Bool("ipv6", true, "use IPV6")
+	proxyDHCP   = flag.Bool("proxy-dhcp", true, "fall back to PXE ProxyDHCP when DHCPv4 lease has no bootfile")
 	cmdAppend   = flag.String("cmd", "", "Kernel command to append for each image")
 	bootfile    = flag.String("file", "", "Boot file name (default tftp) or full URI to use instead of DHCP.")
 	server      = flag.String("server", "0.0.0.0", "Server IP (Requires -file for effect)")
@@ -112,6 +114,19 @@ func NetbootImages(ifaceNames string) ([]boot.OSImage, error) {
 
 			// Don't use the other context, as it's for the DHCP timeout.
 			imgs, err := netboot.BootImages(context.Background(), ulog.Log, curl.DefaultSchemes, result.Lease)
+			if errors.Is(err, dhclient.ErrNoBootFile) && *proxyDHCP {
+				if p4, ok := result.Lease.(*dhclient.Packet4); ok {
+					log.Printf("No bootfile in DHCPv4 lease on %s, trying PXE ProxyDHCP...", iname)
+					proxyCtx, proxyCancel := context.WithTimeout(context.Background(), (1<<dhcpTries)*dhcpTimeout)
+					proxyLease, proxyErr := dhclient.ProxyDHCP4(proxyCtx, result.Interface, p4.Lease().IP, c)
+					proxyCancel()
+					if proxyErr != nil {
+						log.Printf("ProxyDHCP on %s failed: %v", iname, proxyErr)
+					} else {
+						imgs, err = netboot.BootImages(context.Background(), ulog.Log, curl.DefaultSchemes, proxyLease)
+					}
+				}
+			}
 			if err != nil {
 				log.Printf("Failed to boot lease %v: %v", result.Lease, err)
 				continue
