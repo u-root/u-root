@@ -29,6 +29,8 @@ type opts struct {
 	defaultSh  string
 	nameserver string
 	keepTmp    bool
+	config     string
+	configFile string
 	patterns   []pattern
 }
 
@@ -46,13 +48,32 @@ func parseArgs(args []string) (*opts, error) {
 	fs.StringVar(&o.defaultSh, "defaultsh", "gosh", "Command to symlink /bin/sh to, or empty for none")
 	fs.StringVar(&o.nameserver, "nameserver", "8.8.8.8", "Nameserver to write into /etc/resolv.conf, or empty for no resolv.conf")
 	fs.BoolVar(&o.keepTmp, "keep-tmp", false, "Keep the fetching module and generated source")
+	fs.StringVar(&o.config, "config", "", "Named config to build from "+configName)
+	fs.StringVar(&o.configFile, "config-file", "", "Config file to read (default: the first "+configName+" in this directory or a parent)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return nil, err
 	}
-	if fs.NArg() == 0 {
+	if fs.NArg() == 0 && o.config == "" {
 		return nil, fmt.Errorf("usage: %s [flags] <pattern>[@version]...\n\ne.g. %s github.com/u-root/u-root/cmds/core/...@latest", name, name)
 	}
-	for _, arg := range fs.Args() {
+
+	t, err := readTemplates(o.configFile, o.config != "" || o.configFile != "")
+	if err != nil {
+		return nil, err
+	}
+	pats := t.expand(fs.Args())
+	if o.config != "" {
+		fromConfig, err := t.apply(o, o.config)
+		if err != nil {
+			return nil, err
+		}
+		pats = append(fromConfig, pats...)
+	}
+	if len(pats) == 0 {
+		return nil, fmt.Errorf("-config %s names no commands", o.config)
+	}
+
+	for _, arg := range pats {
 		p, err := parsePattern(arg)
 		if err != nil {
 			return nil, err
@@ -110,9 +131,35 @@ func parsePattern(arg string) (pattern, error) {
 // fetchSpec is the argument `go get` is given for this pattern.
 func (p pattern) fetchSpec() string {
 	if p.query == "" {
-		return p.path
+		return p.goPath()
 	}
-	return p.path + "@" + p.query
+	return p.goPath() + "@" + p.query
+}
+
+// goPath is the pattern as the go command will take it.
+//
+// The config file writes shell globs, like cmds/core/*, and the go command
+// has no such thing. Everything from the first glob element on becomes "...",
+// which the go command does understand, and match narrows the result back
+// down. Going straight to "..." would be wrong: cmds/core/* has 114 commands
+// and cmds/core/... has 115, the extra one being a code generator.
+func (p pattern) goPath() string {
+	els := strings.Split(p.path, "/")
+	for i, e := range els {
+		if strings.Contains(e, "*") {
+			return path.Join(append(els[:i:i], "...")...)
+		}
+	}
+	return p.path
+}
+
+// match reports whether an import path is one this pattern asked for.
+func (p pattern) match(importPath string) bool {
+	if !strings.Contains(p.path, "*") {
+		return true
+	}
+	ok, err := path.Match(p.path, importPath)
+	return err == nil && ok
 }
 
 // buildEnv is the one Go environment every phase of a build shares.
@@ -265,7 +312,7 @@ func commands(env *golang.Environ, patterns []pattern) ([]string, error) {
 	var out []string
 	seen := map[string]bool{}
 	for _, p := range patterns {
-		cmd := goCmd(env, "list", "-e", "-f", `{{if eq .Name "main"}}{{.ImportPath}}{{end}}`, p.path)
+		cmd := goCmd(env, "list", "-e", "-f", `{{if eq .Name "main"}}{{.ImportPath}}{{end}}`, p.goPath())
 		b, err := cmd.Output()
 		if err != nil {
 			// Output puts the diagnosis in ExitError.Stderr, which %w
@@ -273,12 +320,12 @@ func commands(env *golang.Environ, patterns []pattern) ([]string, error) {
 			// failed listing is "exit status 1".
 			var ee *exec.ExitError
 			if errors.As(err, &ee) && len(ee.Stderr) > 0 {
-				return nil, fmt.Errorf("`go list %s`: %w: %s", p.path, err, ee.Stderr)
+				return nil, fmt.Errorf("`go list %s`: %w: %s", p.goPath(), err, ee.Stderr)
 			}
-			return nil, fmt.Errorf("`go list %s`: %w", p.path, err)
+			return nil, fmt.Errorf("`go list %s`: %w", p.goPath(), err)
 		}
 		for line := range strings.SplitSeq(string(b), "\n") {
-			if line = strings.TrimSpace(line); line != "" && !seen[line] {
+			if line = strings.TrimSpace(line); line != "" && p.match(line) && !seen[line] {
 				seen[line] = true
 				out = append(out, line)
 			}
