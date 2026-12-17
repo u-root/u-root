@@ -84,11 +84,11 @@ func TestScpSink(t *testing.T) {
 	}
 }
 
-// The mode in an scp header is chosen by the peer and %o puts no bound on it,
+// The mode in an SCP header is chosen by the peer and %o puts no bound on it,
 // so a peer can send a mode outside the four octal digits the protocol carries.
 // os.OpenFile maps os.ModeSetuid, os.ModeSetgid and os.ModeSticky onto
 // S_ISUID, S_ISGID and S_ISVTX.
-func TestScpSinkIgnoresSetuidMode(t *testing.T) {
+func TestSCPSinkIgnoresSetuidMode(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		header string
