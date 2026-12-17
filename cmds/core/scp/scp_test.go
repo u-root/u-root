@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"testing"
 )
 
@@ -80,5 +81,42 @@ func TestScpSink(t *testing.T) {
 
 	if string(m) != "test-file-contents" {
 		t.Fatalf("Expected 'test-file-contents', got '%v'", string(m))
+	}
+}
+
+// The mode in an SCP header is chosen by the peer and %o puts no bound on it,
+// so a peer can send a mode outside the four octal digits the protocol carries.
+// os.OpenFile maps os.ModeSetuid, os.ModeSetgid and os.ModeSticky onto
+// S_ISUID, S_ISGID and S_ISVTX.
+func TestSCPSinkIgnoresSetuidMode(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		header string
+	}{
+		{name: "setuid", header: "C040000755 5 evil\n"},
+		{name: "setgid", header: "C020000755 5 evil\n"},
+		{name: "sticky", header: "C04000755 5 evil\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var w bytes.Buffer
+			var r bytes.Buffer
+
+			r.WriteString(tt.header + "hello")
+			// Post IO-copy success status
+			r.Write([]byte{0})
+
+			target := filepath.Join(t.TempDir(), "target")
+			if err := scpSink(&w, &r, target); err != nil {
+				t.Fatalf("scpSink(w, r, %q) = %v, not nil", target, err)
+			}
+
+			fi, err := os.Stat(target)
+			if err != nil {
+				t.Fatalf("os.Stat(%q) = _, %v, not _, nil", target, err)
+			}
+			if got := fi.Mode() &^ os.ModePerm; got != 0 {
+				t.Errorf("os.Stat(%q).Mode() = %v, want permission bits only", target, fi.Mode())
+			}
+		})
 	}
 }
