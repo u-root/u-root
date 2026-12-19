@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"time"
 
 	"github.com/mdlayher/vsock"
 	"github.com/pkg/sftp"
@@ -51,6 +52,11 @@ var (
 	dprintf = func(string, ...any) {}
 )
 
+// ptyOutputDrainTimeout bounds the wait for a pty command's output after the
+// command exits. A background job it left running can keep the pty open, and
+// then reads of the pty never end.
+const ptyOutputDrainTimeout = time.Second
+
 // start a command
 // TODO: use /etc/passwd, but the Go support for that is incomplete
 func runCommand(c ssh.Channel, p *pty.Pty, cmd string, args ...string) error {
@@ -65,9 +71,21 @@ func runCommand(c ssh.Channel, p *pty.Pty, cmd string, args ...string) error {
 			return err
 		}
 		defer p.C.Wait()
+		// Reads of Ptm end only once nothing holds the pts open, so drop
+		// sshd's copy now that the command has its own.
+		p.Pts.Close()
 		go io.Copy(p.Ptm, c)
-		go io.Copy(c, p.Ptm)
+		outputCopied := make(chan struct{})
+		go func() {
+			io.Copy(c, p.Ptm)
+			close(outputCopied)
+		}()
 		ps, _ = p.C.Process.Wait()
+		// Relay the rest of the output before the exit status and the close.
+		select {
+		case <-outputCopied:
+		case <-time.After(ptyOutputDrainTimeout):
+		}
 	} else {
 		e := exec.Command(cmd, args...)
 		e.Stdin, e.Stdout, e.Stderr = c, c, c
