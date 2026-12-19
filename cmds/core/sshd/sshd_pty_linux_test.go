@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -96,10 +97,21 @@ func TestRunCommandPtyRelaysOutputBeforeExitStatus(t *testing.T) {
 }
 
 func TestRunCommandPtyDoesNotWaitForABackgroundJob(t *testing.T) {
+	p := newTestPty(t)
+	// A job left behind by the command would hold the pts open like this.
+	job := exec.Command("sleep", "30")
+	job.Stdin, job.Stdout, job.Stderr = p.Pts, p.Pts, p.Pts
+	if err := job.Start(); err != nil {
+		t.Fatalf("starting the background job: %v", err)
+	}
+	t.Cleanup(func() {
+		job.Process.Kill()
+		job.Wait()
+	})
 	c := &recordingChannel{}
 	start := time.Now()
 
-	if err := runCommand(c, newTestPty(t), "sh", "-c", "sleep 30 & echo started"); err != nil {
+	if err := runCommand(c, p, "echo", "started"); err != nil {
 		t.Fatalf("runCommand: %v", err)
 	}
 
