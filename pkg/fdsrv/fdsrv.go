@@ -36,6 +36,7 @@ package fdsrv
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"io"
 	"net"
@@ -83,8 +84,10 @@ func (fds *Server) handleConnection(ctx context.Context, uc *net.UnixConn) (bool
 		}
 		return false, nil
 	}
-	query := string(buf[:n])
-	if query != fds.nonce {
+	// The socket is in the abstract namespace, so the nonce is the only
+	// thing keeping other local processes away from the fd. Compare it
+	// in constant time: a peer gets as many attempts as it likes.
+	if subtle.ConstantTimeCompare(buf[:n], []byte(fds.nonce)) != 1 {
 		io.WriteString(uc, "BAD NONCE")
 		return false, nil
 	}
