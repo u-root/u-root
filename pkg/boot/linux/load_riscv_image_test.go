@@ -223,3 +223,96 @@ func TestKexecLoadRISCVImageReservations(t *testing.T) {
 		}
 	}
 }
+
+// chosenOnlyFDT mimics the FDT the EFI stub passes on a UEFI/ACPI system: a
+// /chosen node and no memory nodes.
+func chosenOnlyFDT() *dt.FDT {
+	return &dt.FDT{
+		RootNode: dt.NewNode("/", dt.WithChildren(dt.NewNode("chosen"))),
+	}
+}
+
+func stubIOMem(t *testing.T, mm kexec.MemoryMap, err error) *int {
+	t.Helper()
+	calls := 0
+	old := memoryMapFromIOMem
+	memoryMapFromIOMem = func() (kexec.MemoryMap, error) {
+		calls++
+		return mm, err
+	}
+	t.Cleanup(func() { memoryMapFromIOMem = old })
+	return &calls
+}
+
+// Without memory nodes in the FDT, the memory map comes from /proc/iomem.
+func TestKexecLoadRISCVImageFallsBackToIOMem(t *testing.T) {
+	Debug = t.Logf
+
+	calls := stubIOMem(t, kexec.MemoryMap{
+		{Range: kexec.Range{Start: 0x100000, Size: 0x8000000}, Type: kexec.RangeRAM},
+	}, nil)
+
+	kernel := openFile(t, "../image/testdata/riscv64_header.bin")
+	defer kernel.Close()
+
+	img, err := kexecLoadRISCVImage(kernel, nil, "console=tty0", fdtReader(t, chosenOnlyFDT()), nil)
+	if err != nil {
+		t.Fatalf("kexecLoadRISCVImage = %v, want nil", err)
+	}
+	defer img.clean()
+
+	if *calls != 1 {
+		t.Errorf("memoryMapFromIOMem called %d times, want 1", *calls)
+	}
+	if len(img.segments) == 0 {
+		t.Error("no segments")
+	}
+}
+
+// When the FDT describes memory, /proc/iomem is not consulted.
+func TestKexecLoadRISCVImageFDTMemoryNoIOMem(t *testing.T) {
+	Debug = t.Logf
+
+	calls := stubIOMem(t, nil, errors.New("must not be called"))
+
+	kernel := openFile(t, "../image/testdata/riscv64_header.bin")
+	defer kernel.Close()
+
+	img, err := kexecLoadRISCVImage(kernel, nil, "", fdtReader(t, riscvMemFDT()), nil)
+	if err != nil {
+		t.Fatalf("kexecLoadRISCVImage = %v, want nil", err)
+	}
+	defer img.clean()
+
+	if *calls != 0 {
+		t.Errorf("memoryMapFromIOMem called %d times, want 0", *calls)
+	}
+}
+
+func TestKexecLoadRISCVImageIOMemError(t *testing.T) {
+	Debug = t.Logf
+
+	wantErr := errors.New("iomem unreadable")
+	stubIOMem(t, nil, wantErr)
+
+	kernel := openFile(t, "../image/testdata/riscv64_header.bin")
+	defer kernel.Close()
+
+	if _, err := kexecLoadRISCVImage(kernel, nil, "", fdtReader(t, chosenOnlyFDT()), nil); !errors.Is(err, wantErr) {
+		t.Errorf("kexecLoadRISCVImage = %v, want %v", err, wantErr)
+	}
+}
+
+// Neither the FDT nor /proc/iomem has RAM.
+func TestKexecLoadRISCVImageNoRAMAnywhere(t *testing.T) {
+	Debug = t.Logf
+
+	stubIOMem(t, kexec.MemoryMap{}, nil)
+
+	kernel := openFile(t, "../image/testdata/riscv64_header.bin")
+	defer kernel.Close()
+
+	if _, err := kexecLoadRISCVImage(kernel, nil, "", fdtReader(t, chosenOnlyFDT()), nil); !errors.Is(err, ErrMemmapEmpty) {
+		t.Errorf("kexecLoadRISCVImage = %v, want %v", err, ErrMemmapEmpty)
+	}
+}
