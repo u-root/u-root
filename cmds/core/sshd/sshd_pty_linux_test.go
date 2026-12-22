@@ -2,15 +2,17 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build linux
+//go:build (!tinygo || tinygo.enable) && linux
 
 package main
 
 import (
 	"bytes"
 	"io"
+	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -77,6 +79,93 @@ func newTestPty(t *testing.T) *pty.Pty {
 		t.Fatalf("opening the pts: %v", err)
 	}
 	return &pty.Pty{Ptm: ptm, Pts: pts}
+}
+
+// newTestClient returns the client side of a connection served by session.
+func newTestClient(t *testing.T) ssh.Conn {
+	t.Helper()
+	pemBytes, err := os.ReadFile("testdata/id_rsa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.ParsePrivateKey(pemBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := &ssh.ServerConfig{NoClientAuth: true}
+	config.AddHostKey(key)
+
+	ln, err := listen("unix", "", filepath.Join(t.TempDir(), "sshd.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	clientEnd, err := net.Dial("unix", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverEnd, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_, chans, reqs, err := ssh.NewServerConn(serverEnd, config)
+		if err != nil {
+			t.Errorf("server handshake: %v", err)
+			return
+		}
+		go ssh.DiscardRequests(reqs)
+		session(chans)
+	}()
+	conn, _, _, err := ssh.NewClientConn(clientEnd, "", &ssh.ClientConfig{HostKeyCallback: ssh.FixedHostKey(key.PublicKey())})
+	if err != nil {
+		t.Fatalf("client handshake: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return conn
+}
+
+// execOutput runs command in a new channel on conn, with a pty if asked.
+func execOutput(t *testing.T, conn ssh.Conn, command string, withPty bool) string {
+	t.Helper()
+	ch, reqs, err := conn.OpenChannel("session", nil)
+	if err != nil {
+		t.Fatalf("opening a session: %v", err)
+	}
+	go ssh.DiscardRequests(reqs)
+	if withPty {
+		ok, err := ch.SendRequest("pty-req", true, ssh.Marshal(ptyReq{TERM: "xterm", Row: 24, Col: 80}))
+		if err != nil {
+			t.Fatalf("requesting a pty: %v", err)
+		}
+		if !ok {
+			t.Skip("sshd could not allocate a pty; it needs a controlling terminal")
+		}
+	}
+	if _, err := ch.SendRequest("exec", false, ssh.Marshal(execReq{Command: command})); err != nil {
+		t.Fatalf("running %q: %v", command, err)
+	}
+	ch.CloseWrite()
+	out, err := io.ReadAll(ch)
+	if err != nil {
+		t.Fatalf("reading the output of %q: %v", command, err)
+	}
+	return string(out)
+}
+
+func TestSessionAfterPtySessionRunsWithoutPty(t *testing.T) {
+	t.Setenv("TERM", os.Getenv("TERM"))
+	defer func(old string) { shell = old }(shell)
+	shell = "echo"
+	conn := newTestClient(t)
+
+	if out := execOutput(t, conn, "first", true); !strings.Contains(out, "first") {
+		t.Fatalf("pty session output = %q, want it to contain %q", out, "first")
+	}
+
+	if out := execOutput(t, conn, "second", false); out != "-c second\n" {
+		t.Errorf("session after a pty session output = %q, want %q", out, "-c second\n")
+	}
 }
 
 func TestRunCommandPtyRelaysOutputBeforeExitStatus(t *testing.T) {

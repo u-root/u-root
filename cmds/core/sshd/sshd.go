@@ -169,7 +169,6 @@ func handleSftp(req *ssh.Request, channel ssh.Channel) error {
 }
 
 func session(chans <-chan ssh.NewChannel) {
-	var p *pty.Pty
 	// Service the incoming Channel channel.
 	for newChannel := range chans {
 		// Channels have a type, depending on the application level
@@ -190,6 +189,7 @@ func session(chans <-chan ssh.NewChannel) {
 		// "pty-req" and "env".  Here we handle only the
 		// "shell" request.
 		go func(in <-chan *ssh.Request) {
+			var p *pty.Pty
 			for req := range in {
 				dprintf("Request %v", req.Type)
 				switch req.Type {
