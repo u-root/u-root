@@ -125,8 +125,8 @@ func newTestClient(t *testing.T) ssh.Conn {
 	return conn
 }
 
-// execOutput runs command in a new channel on conn, with a pty if asked.
-func execOutput(t *testing.T, conn ssh.Conn, command string, withPty bool) string {
+// shellOutput runs the shell in a new channel on conn, with a pty if asked.
+func shellOutput(t *testing.T, conn ssh.Conn, withPty bool) string {
 	t.Helper()
 	ch, reqs, err := conn.OpenChannel("session", nil)
 	if err != nil {
@@ -142,13 +142,13 @@ func execOutput(t *testing.T, conn ssh.Conn, command string, withPty bool) strin
 			t.Skip("sshd could not allocate a pty; it needs a controlling terminal")
 		}
 	}
-	if _, err := ch.SendRequest("exec", false, ssh.Marshal(execReq{Command: command})); err != nil {
-		t.Fatalf("running %q: %v", command, err)
+	if _, err := ch.SendRequest("shell", false, nil); err != nil {
+		t.Fatalf("starting the shell: %v", err)
 	}
 	ch.CloseWrite()
 	out, err := io.ReadAll(ch)
 	if err != nil {
-		t.Fatalf("reading the output of %q: %v", command, err)
+		t.Fatalf("reading the shell output: %v", err)
 	}
 	return string(out)
 }
@@ -156,15 +156,15 @@ func execOutput(t *testing.T, conn ssh.Conn, command string, withPty bool) strin
 func TestSessionAfterPtySessionRunsWithoutPty(t *testing.T) {
 	t.Setenv("TERM", os.Getenv("TERM"))
 	defer func(old string) { shell = old }(shell)
-	shell = "echo"
+	shell = "echo" // prints an empty line
 	conn := newTestClient(t)
 
-	if out := execOutput(t, conn, "first", true); !strings.Contains(out, "first") {
-		t.Fatalf("pty session output = %q, want it to contain %q", out, "first")
+	if out := shellOutput(t, conn, true); out != "\r\n" {
+		t.Fatalf("pty session output = %q, want %q", out, "\r\n")
 	}
 
-	if out := execOutput(t, conn, "second", false); out != "-c second\n" {
-		t.Errorf("session after a pty session output = %q, want %q", out, "-c second\n")
+	if out := shellOutput(t, conn, false); out != "\n" {
+		t.Errorf("session after a pty session output = %q, want %q", out, "\n")
 	}
 }
 
