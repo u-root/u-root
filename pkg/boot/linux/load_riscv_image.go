@@ -17,9 +17,6 @@ import (
 	"github.com/u-root/u-root/pkg/dt"
 )
 
-// memoryMapFromIOMem is a variable so that tests can stub out /proc/iomem.
-var memoryMapFromIOMem = kexec.MemoryMapFromIOMem
-
 func kexecLoadRISCVImage(kernel, ramfs *os.File, cmdline string, dtb io.ReaderAt, reservedRanges kexec.Ranges) (*kimage, error) {
 	var fdt *dt.FDT
 	var err error
@@ -36,29 +33,39 @@ func kexecLoadRISCVImage(kernel, ramfs *os.File, cmdline string, dtb io.ReaderAt
 	Debug("Loaded FDT: %s", fdt)
 
 	Debug("Try parsing memory map...")
+	mm, err := riscvMemoryMap(fdt, kexec.MemoryMapFromIOMem)
+	if err != nil {
+		return nil, err
+	}
+	Debug("Mem map: \n%+v", mm)
+	for _, r := range reservedRanges {
+		mm.Insert(kexec.TypedRange{Range: r, Type: kexec.RangeReserved})
+	}
+	return kexecLoadRISCVImageMM(mm, kernel, ramfs, fdt, cmdline)
+}
+
+// riscvMemoryMap returns the memory map described by the memory nodes in fdt.
+//
+// On UEFI/ACPI systems the EFI stub hands the kernel an FDT that has only a
+// /chosen node (pointing at the UEFI memory map) and no memory nodes. In that
+// case riscvMemoryMap calls iomem, which reads the memory map the running
+// kernel exposes in /proc/iomem (kexec.MemoryMapFromIOMem in production).
+// iomem is only called when the FDT describes no RAM.
+func riscvMemoryMap(fdt *dt.FDT, iomem func() (kexec.MemoryMap, error)) (kexec.MemoryMap, error) {
 	mm, err := kexec.MemoryMapFromFDT(fdt)
 	if err != nil {
 		return nil, fmt.Errorf("memoryMapFromFDT(%v): %w", fdt, err)
 	}
 	if len(mm.RAM()) == 0 {
-		// On UEFI/ACPI systems the EFI stub hands the kernel an FDT that has
-		// only a /chosen node (pointing at the UEFI memory map) and no memory
-		// nodes. Fall back to the memory map the running kernel exposes in
-		// /proc/iomem.
 		Debug("FDT has no memory nodes; falling back to /proc/iomem")
-		mm, err = memoryMapFromIOMem()
-		if err != nil {
-			return nil, fmt.Errorf("memoryMapFromIOMem: %w", err)
+		if mm, err = iomem(); err != nil {
+			return nil, fmt.Errorf("memory map from /proc/iomem: %w", err)
 		}
 	}
-	Debug("Mem map: \n%+v", mm)
 	if len(mm.RAM()) == 0 {
 		return nil, ErrMemmapEmpty
 	}
-	for _, r := range reservedRanges {
-		mm.Insert(kexec.TypedRange{Range: r, Type: kexec.RangeReserved})
-	}
-	return kexecLoadRISCVImageMM(mm, kernel, ramfs, fdt, cmdline)
+	return mm, nil
 }
 
 func kexecLoadRISCVImageMM(mm kexec.MemoryMap, kernel, ramfs *os.File, fdt *dt.FDT, cmdline string) (*kimage, error) {
