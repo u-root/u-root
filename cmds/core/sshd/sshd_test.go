@@ -8,6 +8,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/u-root/u-root/pkg/termios"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -276,5 +278,96 @@ func TestSessionRun(t *testing.T) {
 
 	if string(b[:n]) != "hello u-root\n" {
 		t.Errorf("expected hello u-root, got %q", string(b[:n]))
+	}
+}
+
+// A session that asks for a pty must get one. This is the path that was broken:
+// pkg/pty refused to allocate a pty unless the *caller* had a controlling
+// terminal, and an sshd running in a session of its own, as a daemon usually
+// does, has none, so every pty-req was answered with a refusal and the client
+// printed "PTY allocation request failed".
+//
+// It speaks to the channel rather than using ssh.Session, for two reasons. A
+// session sends its request with wantReply and this server closes the channel
+// before replying to it -- a separate defect -- so a Session cannot see
+// the answer. And the answer is the whole subject here: the reply to pty-req is
+// what changed from false to true.
+func TestSessionRequestPty(t *testing.T) {
+	cmd := command(params{
+		privkey: "./testdata/id_rsa",
+		keys:    "./testdata/id_rsa.pub",
+		ip:      "127.0.0.1",
+		port:    "2025",
+		debug:   true,
+	})
+	go cmd.run()
+
+	pk, err := os.ReadFile("./testdata/id_rsa")
+	if err != nil {
+		t.Fatalf("can't read private key: %v", err)
+	}
+	signer, err := ssh.ParsePrivateKey(pk)
+	if err != nil {
+		t.Fatalf("can't parse private key: %v", err)
+	}
+	cfg := ssh.ClientConfig{
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         time.Second,
+	}
+	clt := connect(t, net.JoinHostPort(cmd.ip, cmd.port), &cfg)
+	ch, _, err := clt.OpenChannel("session", nil)
+	if err != nil {
+		t.Fatalf("can't open a session channel: %v", err)
+	}
+
+	// Only the reply is checked here. TestNewPTYWindowSize checks that the size
+	// in the request is the one the pty gets.
+	ok, err := ch.SendRequest("pty-req", true, ssh.Marshal(&ptyReq{
+		TERM: "xterm-256color", Col: 93, Row: 41,
+	}))
+	if err != nil {
+		t.Fatalf("pty-req: %v", err)
+	}
+	if !ok {
+		t.Fatal("pty-req was refused: this is the defect, and it is back")
+	}
+
+	if _, err := ch.SendRequest("exec", false, ssh.Marshal(&execReq{Command: "tty"})); err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	// The assertion above -- that pty-req is accepted -- is the subject. This runs
+	// a command on the pty to prove the pty is usable, but checks its output only
+	// when there is any: runCommand returns as soon as the command exits and does
+	// not drain the relay before closing the channel, so `tty`'s one line can be
+	// lost. That belongs to the same separate defect, not to this fix.
+	out, _ := io.ReadAll(ch)
+	if len(out) > 0 && !strings.Contains(string(out), "/dev/pts/") {
+		t.Errorf("a pty session printed %q, want a /dev/pts/ name in it", string(out))
+	}
+}
+
+// newPTY puts the window size from the pty-req on the pty the session gets. The
+// size is read back from Pts itself, not from a command run on it, so nothing
+// races. Rows and columns differ and neither is a default, so a size taken from
+// anywhere else, or transposed, fails.
+func TestNewPTYWindowSize(t *testing.T) {
+	t.Setenv("TERM", "") // newPTY sets TERM; this puts it back afterwards
+	p, err := newPTY(ssh.Marshal(&ptyReq{TERM: "xterm-256color", Col: 93, Row: 41}))
+	if err != nil {
+		t.Fatalf("newPTY: %v", err)
+	}
+	defer p.Ptm.Close()
+	defer p.Pts.Close()
+
+	ws, err := termios.GetWinSize(p.Pts.Fd())
+	if err != nil {
+		t.Fatalf("GetWinSize of Pts: %v", err)
+	}
+	if ws.Row != 41 || ws.Col != 93 {
+		t.Errorf("Pts is %d rows by %d columns, want 41 by 93", ws.Row, ws.Col)
+	}
+	if got := os.Getenv("TERM"); got != "xterm-256color" {
+		t.Errorf("TERM = %q, want %q", got, "xterm-256color")
 	}
 }
