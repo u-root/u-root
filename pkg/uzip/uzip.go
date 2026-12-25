@@ -161,8 +161,11 @@ func FromZip(src, dir string) error {
 			continue
 		}
 
+		// The mode comes from the archive, and the calls below map
+		// os.ModeSetuid, os.ModeSetgid and os.ModeSticky onto S_ISUID,
+		// S_ISGID and S_ISVTX.
 		if file.FileInfo().IsDir() {
-			if err = os.MkdirAll(path, file.Mode()); err != nil {
+			if err = os.MkdirAll(path, file.Mode().Perm()); err != nil {
 				return err
 			}
 			continue
@@ -173,7 +176,7 @@ func FromZip(src, dir string) error {
 			return err
 		}
 
-		targetFile, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, file.Mode())
+		targetFile, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, file.Mode().Perm())
 		if err != nil {
 			return err
 		}

@@ -5,6 +5,7 @@
 package uzip
 
 import (
+	"archive/zip"
 	"bytes"
 	"fmt"
 	"os"
@@ -163,5 +164,57 @@ func TestToZipInvalidDir(t *testing.T) {
 	defer f.Close()
 	if err := ToZip(f.Name(), "invalid", "no need"); err == nil {
 		t.Errorf(`ToZip(f.Name(), "invalid", "no need") = %q, not nil`, err)
+	}
+}
+
+// The mode in a zip entry is chosen by whoever wrote the archive, and
+// os.MkdirAll and os.OpenFile map os.ModeSetuid, os.ModeSetgid and
+// os.ModeSticky onto S_ISUID, S_ISGID and S_ISVTX.
+func TestFromZipIgnoresSetuidMode(t *testing.T) {
+	tmpDir := t.TempDir()
+	f := filepath.Join(tmpDir, "setuid.zip")
+
+	archive, err := os.Create(f)
+	if err != nil {
+		t.Fatalf("os.Create(%q) = _, %v, not _, nil", f, err)
+	}
+	z := zip.NewWriter(archive)
+
+	dir := &zip.FileHeader{Name: "subFolder/"}
+	dir.SetMode(os.ModeDir | os.ModeSetgid | 0o755)
+	if _, err := z.CreateHeader(dir); err != nil {
+		t.Fatalf("z.CreateHeader(%q) = _, %v, not _, nil", dir.Name, err)
+	}
+
+	file := &zip.FileHeader{Name: "subFolder/file1", Method: zip.Deflate}
+	file.SetMode(os.ModeSetuid | os.ModeSticky | 0o755)
+	w, err := z.CreateHeader(file)
+	if err != nil {
+		t.Fatalf("z.CreateHeader(%q) = _, %v, not _, nil", file.Name, err)
+	}
+	if _, err := w.Write([]byte("payload")); err != nil {
+		t.Fatalf("w.Write() = _, %v, not _, nil", err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatalf("z.Close() = %v, not nil", err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatalf("archive.Close() = %v, not nil", err)
+	}
+
+	out := filepath.Join(tmpDir, "unziped")
+	if err := FromZip(f, out); err != nil {
+		t.Fatalf("FromZip(%q, %q) = %v, not nil", f, out, err)
+	}
+
+	for _, name := range []string{"subFolder", filepath.Join("subFolder", "file1")} {
+		p := filepath.Join(out, name)
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("os.Stat(%q) = _, %v, not _, nil", p, err)
+		}
+		if got := fi.Mode() &^ (os.ModePerm | os.ModeDir); got != 0 {
+			t.Errorf("os.Stat(%q).Mode() = %v, want permission bits only", p, fi.Mode())
+		}
 	}
 }
