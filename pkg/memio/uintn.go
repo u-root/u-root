@@ -114,7 +114,7 @@ func (u *Uint64) read(addr unsafe.Pointer) error {
 func (s *ByteSlice) read(addr unsafe.Pointer) error {
 	for i := 0; i < len(*s); i++ {
 		(*s)[i] = *(*byte)(addr)
-		addr = unsafe.Pointer(uintptr(addr) + 1)
+		addr = unsafe.Add(addr, 1)
 	}
 	return nil // TODO: catch misalign, segfault, sigbus, ...
 }
@@ -143,7 +143,7 @@ func (u *Uint64) write(addr unsafe.Pointer) error {
 func (s *ByteSlice) write(addr unsafe.Pointer) error {
 	for i := 0; i < len(*s); i++ {
 		*(*byte)(addr) = (*s)[i]
-		addr = unsafe.Pointer(uintptr(addr) + 1)
+		addr = unsafe.Add(addr, 1)
 	}
 	return nil // TODO: catch misalign, segfault, sigbus, ...
 }
