@@ -25,13 +25,16 @@
 package main
 
 import (
+	"bufio"
 	"flag"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -50,10 +53,69 @@ var (
 
 const usage = "usage: fusermount [-u|--unmount] [-z|--lazy] [-v|--verbose] <mountpoint>"
 
+// errNotOwned is the refusal from the ownership check in umount. A non-root
+// unmount fails with EPERM whatever the path, so the check needs an error of
+// its own to be told apart from the kernel's.
+var errNotOwned = fmt.Errorf("not a FUSE mountpoint mounted by the caller: %w", os.ErrPermission)
+
+// ownedFUSEMount reports whether mountinfo records mnt as a FUSE mount point
+// that uid mounted. doMount passes the caller as user_id=, so the super
+// options the kernel keeps for a mount are the record of who owns it. A mount
+// point holding a character mountinfo escapes, such as a space, never matches
+// and is refused.
+func ownedFUSEMount(mountinfo io.Reader, mnt string, uid int) bool {
+	owned := false
+	s := bufio.NewScanner(mountinfo)
+	for s.Scan() {
+		// 36 35 98:0 /root /mnt rw,noatime optional - fstype source super-options
+		pre, post, ok := strings.Cut(s.Text(), " - ")
+		if !ok {
+			continue
+		}
+		fields, opts := strings.Fields(pre), strings.Fields(post)
+		if len(fields) < 5 || len(opts) < 3 || fields[4] != mnt {
+			continue
+		}
+		// Mounts stack on one mount point and unmount detaches the one on
+		// top, which is the last one mountinfo records there, so keep
+		// scanning rather than accept any match.
+		fstype, _, _ := strings.Cut(opts[0], ".")
+		owned = (fstype == "fuse" || fstype == "fuseblk") &&
+			slices.Contains(strings.Split(opts[2], ","), fmt.Sprintf("user_id=%d", uid))
+	}
+	return owned
+}
+
 func umount(n string, lazy bool) error {
 	// we're not doing all the folderol of standard
 	// fusermount for euid() == 0.
 	// Let's see how that works out.
+	//
+	// As in fusermount(1), a non-root user may only unmount a FUSE
+	// filesystem they mounted themselves. Without the check any local user
+	// can detach any mount on the system.
+	target := n
+	if uid := unix.Getuid(); uid != 0 {
+		// unix.Unmount resolves symlinks in the path it is handed, so a
+		// lexically cleaned path can name one mount here and another at the
+		// syscall: resolve first, then unmount what was checked.
+		abs, err := filepath.Abs(n)
+		if err != nil {
+			return err
+		}
+		if target, err = filepath.EvalSymlinks(abs); err != nil {
+			return err
+		}
+		mountinfo, err := os.Open("/proc/self/mountinfo")
+		if err != nil {
+			return err
+		}
+		defer mountinfo.Close()
+		if !ownedFUSEMount(mountinfo, target, uid) {
+			return fmt.Errorf("%q (uid %d): %w", target, uid, errNotOwned)
+		}
+	}
+
 	flags := 0
 	if lazy {
 		flags |= unix.MNT_DETACH
@@ -61,7 +123,7 @@ func umount(n string, lazy bool) error {
 
 	// TODO: anything we need here if unit.Getuid() == 0.
 	// So far there is nothing.
-	err := unix.Unmount(n, flags)
+	err := unix.Unmount(target, flags)
 	return err
 }
 
