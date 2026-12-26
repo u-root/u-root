@@ -223,3 +223,102 @@ func TestKexecLoadRISCVImageReservations(t *testing.T) {
 		}
 	}
 }
+
+// chosenOnlyFDT mimics the FDT the EFI stub passes on a UEFI/ACPI system: a
+// /chosen node and no memory nodes.
+func chosenOnlyFDT() *dt.FDT {
+	return &dt.FDT{
+		RootNode: dt.NewNode("/", dt.WithChildren(dt.NewNode("chosen"))),
+	}
+}
+
+func TestRISCVMemoryMap(t *testing.T) {
+	iomemRAM := kexec.MemoryMap{
+		{Range: kexec.Range{Start: 0x100000, Size: 0x8000000}, Type: kexec.RangeRAM},
+	}
+	iomemErr := errors.New("iomem unreadable")
+
+	for _, tt := range []struct {
+		name      string
+		fdt       *dt.FDT
+		iomemMM   kexec.MemoryMap
+		iomemErr  error
+		wantCalls int
+		wantRAM   int
+		wantErr   error
+	}{
+		{
+			// The FDT describes memory: /proc/iomem is not consulted.
+			name:      "fdt memory",
+			fdt:       riscvMemFDT(),
+			iomemErr:  errors.New("must not be called"),
+			wantCalls: 0,
+			wantRAM:   1,
+		},
+		{
+			// UEFI/ACPI boot: no memory nodes, so the map comes from /proc/iomem.
+			name:      "chosen only falls back to iomem",
+			fdt:       chosenOnlyFDT(),
+			iomemMM:   iomemRAM,
+			wantCalls: 1,
+			wantRAM:   1,
+		},
+		{
+			name:      "iomem error",
+			fdt:       chosenOnlyFDT(),
+			iomemErr:  iomemErr,
+			wantCalls: 1,
+			wantErr:   iomemErr,
+		},
+		{
+			name:      "no RAM anywhere",
+			fdt:       chosenOnlyFDT(),
+			iomemMM:   kexec.MemoryMap{},
+			wantCalls: 1,
+			wantErr:   ErrMemmapEmpty,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			iomem := func() (kexec.MemoryMap, error) {
+				calls++
+				return tt.iomemMM, tt.iomemErr
+			}
+
+			mm, err := riscvMemoryMap(tt.fdt, iomem)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("riscvMemoryMap = %v, want %v", err, tt.wantErr)
+			}
+			if calls != tt.wantCalls {
+				t.Errorf("iomem called %d times, want %d", calls, tt.wantCalls)
+			}
+			if got := len(mm.RAM()); got != tt.wantRAM {
+				t.Errorf("len(RAM()) = %d, want %d", got, tt.wantRAM)
+			}
+		})
+	}
+}
+
+// A memory map taken from /proc/iomem can be used to load the image.
+func TestKexecLoadRISCVImageMMFromIOMem(t *testing.T) {
+	mm, err := riscvMemoryMap(chosenOnlyFDT(), func() (kexec.MemoryMap, error) {
+		return kexec.MemoryMap{
+			{Range: kexec.Range{Start: 0x100000, Size: 0x8000000}, Type: kexec.RangeRAM},
+		}, nil
+	})
+	if err != nil {
+		t.Fatalf("riscvMemoryMap = %v, want nil", err)
+	}
+
+	kernel := openFile(t, "../image/testdata/riscv64_header.bin")
+	defer kernel.Close()
+
+	img, err := kexecLoadRISCVImageMM(mm, kernel, nil, chosenOnlyFDT(), "console=tty0")
+	if err != nil {
+		t.Fatalf("kexecLoadRISCVImageMM = %v, want nil", err)
+	}
+	defer img.clean()
+	if len(img.segments) == 0 {
+		t.Error("no segments")
+	}
+}
