@@ -6,7 +6,9 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -34,6 +36,7 @@ func TestMd5Sum(t *testing.T) {
 		name string
 		args []string
 		want string
+		err  error
 	}{
 		{
 			name: "bufIn as input",
@@ -43,7 +46,7 @@ func TestMd5Sum(t *testing.T) {
 		{
 			name: "wrong path file",
 			args: []string{"testfile"},
-			want: "open testfile: no such file or directory",
+			err:  fs.ErrNotExist,
 		},
 		{
 			name: "file1 as input",
@@ -60,17 +63,15 @@ func TestMd5Sum(t *testing.T) {
 			// Setting flags
 			bufIn := &bytes.Buffer{}
 			if _, err := bufIn.WriteString("data"); err != nil {
-				t.Errorf("failed to write string to bufIn: %v", err)
+				t.Fatalf("failed to write string to bufIn: %v", err)
 			}
 			bufOut := &bytes.Buffer{}
-			if got := md5Sum(bufOut, bufIn, tt.args...); got != nil {
-				if got.Error() != tt.want {
-					t.Errorf("md5Sum() = %q, want: %q", got.Error(), tt.want)
-				}
-			} else {
-				if bufOut.String() != tt.want {
-					t.Errorf("md5Sum() = %q, want: %q", bufOut.String(), tt.want)
-				}
+			err := md5Sum(bufIn, bufOut, tt.args...)
+			if !errors.Is(err, tt.err) {
+				t.Errorf("expected %v got %v", tt.err, err)
+			}
+			if bufOut.String() != tt.want {
+				t.Errorf("md5Sum() = %q, want: %q", bufOut.String(), tt.want)
 			}
 		})
 	}
