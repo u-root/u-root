@@ -20,6 +20,11 @@
 //  -q, --quiet                Don't print matches; exit on first match
 //  -r, --recursive            recursive
 //  -e, --regexp string        Pattern to match
+//
+// Exit status:
+//
+//	0 if a line is selected, 1 if none is, and 2 if a file cannot be read.
+//	With -q, it is 0 as soon as a line is selected, even after an error.
 
 package main
 
@@ -39,7 +44,13 @@ import (
 	"github.com/u-root/u-root/pkg/uroot/unixflag"
 )
 
-var errQuiet = fmt.Errorf("not found")
+var (
+	// errQuiet means that no line was selected.
+	errQuiet = fmt.Errorf("not found")
+	// errFile means that a file could not be read. The reason has
+	// already been written to stderr.
+	errFile = fmt.Errorf("cannot read file")
+)
 
 type params struct {
 	expr string
@@ -110,6 +121,9 @@ func main() {
 		if err == errQuiet {
 			os.Exit(1)
 		}
+		if err == errFile {
+			os.Exit(2)
+		}
 		log.Fatal(err)
 	}
 }
@@ -123,6 +137,7 @@ type cmd struct {
 	params
 	matchCount int
 	showName   bool
+	fileErr    bool
 }
 
 // grep reads data from the os.File embedded in grepCommand.
@@ -226,15 +241,18 @@ func (c *cmd) run() error {
 			err := filepath.Walk(v, func(name string, fi os.FileInfo, err error) error {
 				if err != nil {
 					fmt.Fprintf(c.stderr, "grep: %v: %v\n", name, err)
+					c.fileErr = true
 					return nil
 				}
 				if fi.IsDir() && !c.recursive {
 					fmt.Fprintf(c.stderr, "grep: %v: Is a directory\n", name)
+					c.fileErr = true
 					return filepath.SkipDir
 				}
 				fp, err := os.Open(name)
 				if err != nil {
 					fmt.Fprintf(c.stderr, "can't open %s: %v\n", name, err)
+					c.fileErr = true
 					return nil
 				}
 				defer fp.Close()
@@ -252,12 +270,16 @@ func (c *cmd) run() error {
 			}
 		}
 	}
-	if c.quiet {
-		return errQuiet
-	}
-	if c.count {
+	if c.count && !c.quiet {
 		c.stdout.Write(strconv.AppendUint(nil, uint64(c.matchCount), 10))
 		c.stdout.WriteByte('\n')
+	}
+	if c.fileErr {
+		return errFile
+	}
+	// in quiet mode, a match has already returned above
+	if c.matchCount == 0 {
+		return errQuiet
 	}
 	return nil
 }
