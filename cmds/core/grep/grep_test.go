@@ -7,10 +7,14 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -304,7 +308,7 @@ func TestFilesGrep(t *testing.T) {
 				args:   test.args,
 			}
 			err := cmd.run()
-			if err != test.err {
+			if !errors.Is(err, test.err) {
 				t.Errorf("got err %v, want %v", err, test.err)
 			}
 
@@ -313,6 +317,24 @@ func TestFilesGrep(t *testing.T) {
 				t.Errorf("got %v, want %v", res, test.output)
 			}
 		})
+	}
+}
+
+func TestFileErrors(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing")
+
+	var stdout bytes.Buffer
+	cmd := cmd{
+		stdout: bufio.NewWriter(&stdout),
+		stderr: &stdout,
+		args:   []string{"nix", missing, dir},
+	}
+	err := cmd.run()
+	for _, want := range []error{errFile, fs.ErrNotExist, syscall.EISDIR} {
+		if !errors.Is(err, want) {
+			t.Errorf("got err %v, want it to wrap %v", err, want)
+		}
 	}
 }
 

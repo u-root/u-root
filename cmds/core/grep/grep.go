@@ -31,15 +31,18 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/u-root/u-root/pkg/uroot/unixflag"
 )
@@ -47,8 +50,8 @@ import (
 var (
 	// errQuiet means that no line was selected.
 	errQuiet = fmt.Errorf("not found")
-	// errFile means that a file could not be read. The reason has
-	// already been written to stderr.
+	// errFile means that a file could not be read. It is joined with
+	// the errors of the files.
 	errFile = fmt.Errorf("cannot read file")
 )
 
@@ -121,7 +124,8 @@ func main() {
 		if err == errQuiet {
 			os.Exit(1)
 		}
-		if err == errFile {
+		if errors.Is(err, errFile) {
+			// run has already written the reason for each file to stderr
 			os.Exit(2)
 		}
 		log.Fatal(err)
@@ -137,7 +141,7 @@ type cmd struct {
 	params
 	matchCount int
 	showName   bool
-	fileErr    bool
+	fileErr    error
 }
 
 // grep reads data from the os.File embedded in grepCommand.
@@ -241,18 +245,18 @@ func (c *cmd) run() error {
 			err := filepath.Walk(v, func(name string, fi os.FileInfo, err error) error {
 				if err != nil {
 					fmt.Fprintf(c.stderr, "grep: %v: %v\n", name, err)
-					c.fileErr = true
+					c.fileErr = errors.Join(c.fileErr, err)
 					return nil
 				}
 				if fi.IsDir() && !c.recursive {
 					fmt.Fprintf(c.stderr, "grep: %v: Is a directory\n", name)
-					c.fileErr = true
+					c.fileErr = errors.Join(c.fileErr, &fs.PathError{Op: "read", Path: name, Err: syscall.EISDIR})
 					return filepath.SkipDir
 				}
 				fp, err := os.Open(name)
 				if err != nil {
 					fmt.Fprintf(c.stderr, "can't open %s: %v\n", name, err)
-					c.fileErr = true
+					c.fileErr = errors.Join(c.fileErr, err)
 					return nil
 				}
 				defer fp.Close()
@@ -274,8 +278,8 @@ func (c *cmd) run() error {
 		c.stdout.Write(strconv.AppendUint(nil, uint64(c.matchCount), 10))
 		c.stdout.WriteByte('\n')
 	}
-	if c.fileErr {
-		return errFile
+	if c.fileErr != nil {
+		return errors.Join(errFile, c.fileErr)
 	}
 	// in quiet mode, a match has already returned above
 	if c.matchCount == 0 {
