@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -52,6 +53,58 @@ func TestTailReadBackwards(t *testing.T) {
 	}
 	if err != io.EOF {
 		t.Fatalf("Expected EOF, got another error instead: %v", err)
+	}
+}
+
+func TestTailReadBackwardsLongLines(t *testing.T) {
+	// longer than the block that is read at once for one line
+	long := strings.Repeat("x", 100)
+	for _, tt := range []struct {
+		name  string
+		input string
+		n     int
+		want  string
+	}{
+		{
+			name:  "one line",
+			input: "first\n" + long + "\n",
+			n:     1,
+			want:  long + "\n",
+		},
+		{
+			name:  "one line without a newline at the end",
+			input: "first\n" + long,
+			n:     1,
+			want:  long,
+		},
+		{
+			name:  "two lines",
+			input: "first\n" + long + "\n" + long + "\n",
+			n:     2,
+			want:  long + "\n" + long + "\n",
+		},
+		{
+			name:  "newline before the wanted line starts a block",
+			input: "first\n" + strings.Repeat("x", 79) + "\n",
+			n:     1,
+			want:  strings.Repeat("x", 79) + "\n",
+		},
+		{
+			name:  "no lines",
+			input: "first\n" + long + "\n",
+			n:     0,
+			want:  "",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var b bytes.Buffer
+			if err := readLastLinesBackwards(strings.NewReader(tt.input), &b, tt.n); err != nil {
+				t.Fatal(err)
+			}
+			if got := b.String(); got != tt.want {
+				t.Errorf("readLastLinesBackwards(%q, %d) = %q; want %q", tt.input, tt.n, got, tt.want)
+			}
+		})
 	}
 }
 
@@ -222,6 +275,16 @@ func TestLastNLines(t *testing.T) {
 		},
 		{
 			input:  []byte{'\n'},
+			output: []byte{'\n'},
+			n:      1,
+		},
+		{
+			input:  []byte{'\n', 'a', '\n'},
+			output: []byte{'a', '\n'},
+			n:      1,
+		},
+		{
+			input:  []byte{'\n', '\n'},
 			output: []byte{'\n'},
 			n:      1,
 		},
