@@ -138,4 +138,19 @@ func TestHead(t *testing.T) {
 			t.Errorf("expected 'hello\n' got %q", stdout.String())
 		}
 	})
+
+	t.Run("line longer than 64KiB", func(t *testing.T) {
+		longLine := strings.Repeat("x", 70000)
+		input := "first\n" + longLine + "\nthird\n"
+		stdout := &bytes.Buffer{}
+
+		err := run(strings.NewReader(input), stdout, nil, 0, 5)
+		if err != nil {
+			t.Fatalf("expected nil, got %v", err)
+		}
+
+		if stdout.String() != input {
+			t.Errorf("output length %d != expected %d", stdout.Len(), len(input))
+		}
+	})
 }

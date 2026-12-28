@@ -294,3 +294,30 @@ func TestDefaultParams(t *testing.T) {
 		t.Errorf("got out %q, want %q", res, "hix\n")
 	}
 }
+
+func TestGrepLongLine(t *testing.T) {
+	longLine := strings.Repeat("x", 70000)
+	input := "first\n" + longLine + "\nneedle\n"
+
+	t.Run("matches line after >64KiB line", func(t *testing.T) {
+		var stdout bytes.Buffer
+		rc := io.NopCloser(strings.NewReader(input))
+		if err := run(rc, &stdout, &stdout, []string{"grep", "needle"}); err != nil {
+			t.Fatalf("got err %v, want nil", err)
+		}
+		if got := stdout.String(); got != "needle\n" {
+			t.Errorf("got %q, want %q", got, "needle\n")
+		}
+	})
+
+	t.Run("counts all lines including >64KiB line", func(t *testing.T) {
+		var stdout bytes.Buffer
+		rc := io.NopCloser(strings.NewReader(input))
+		if err := run(rc, &stdout, &stdout, []string{"grep", "-c", "."}); err != nil {
+			t.Fatalf("got err %v, want nil", err)
+		}
+		if got := stdout.String(); got != "3\n" {
+			t.Errorf("got %q, want %q", got, "3\n")
+		}
+	})
+}
