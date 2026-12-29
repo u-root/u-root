@@ -23,13 +23,17 @@ import (
 // Pty contains all the bits and pieces needed to start and control
 // a process at the other end of a pty, as well as whatever is needed
 // to control the pty, and restore modes on exit.
+//
+// TTY is the calling process's own controlling terminal, not the pty; Run
+// relays it to Ptm and Wait restores its modes. It is Discard, and Restorer is
+// nil, when the caller has no controlling terminal.
 type Pty struct {
 	C        *exec.Cmd
 	Ptm      *os.File
 	Pts      *os.File
 	Sname    string
 	Kid      int
-	TTY      *termios.TTYIO
+	TTY      Terminal
 	WS       *termios.Winsize
 	Restorer *termios.Termios
 }
@@ -47,24 +51,25 @@ func (p *Pty) Command(cmd string, args ...string) {
 // window size and other variables as needed. It does not
 // block.
 func (p *Pty) Start() error {
-	tty, err := termios.New()
-	if err != nil {
+	var err error
+	if p.WS, err = p.TTY.GetWinSize(); err != nil {
 		return err
 	}
 
-	if p.WS, err = tty.GetWinSize(); err != nil {
-		return err
-	}
-
-	if p.Restorer, err = tty.Raw(); err != nil {
+	if p.Restorer, err = p.TTY.Raw(); err != nil {
 		return err
 	}
 
 	if err := p.C.Start(); err != nil {
-		tty.Set(p.Restorer)
+		p.TTY.Set(p.Restorer)
 		return err
 	}
 	p.Kid = p.C.Process.Pid
+
+	// Discard has no window size to give the pty, which keeps its own.
+	if p.WS == nil {
+		return nil
+	}
 
 	// We make a good faith effort to set the
 	// WinSize of the Pts, but it's not a deal breaker
@@ -78,6 +83,9 @@ func (p *Pty) Start() error {
 
 // Run runs a Command attached to a Pty, waiting for completion and
 // managing stdio. It uses Wait to restore tty modes when it is done.
+//
+// The command's output is relayed to TTY. When that is Discard, the output is
+// read and dropped; a caller that wants it uses Start, reads Ptm, and calls Wait.
 func (p *Pty) Run() error {
 	if err := p.Start(); err != nil {
 		return err

@@ -17,17 +17,16 @@ import (
 	"syscall"
 	"unsafe"
 
-	"github.com/u-root/u-root/pkg/termios"
 	"golang.org/x/sys/unix"
 )
 
 // New returns a new Pty.
+//
+// When the caller has a controlling terminal, New saves its settings in
+// Restorer so that Wait can put them back. Without one, as for a daemon in a
+// session of its own, TTY is Discard and Restorer is nil.
 func New() (*Pty, error) {
-	tty, err := termios.New()
-	if err != nil {
-		return nil, err
-	}
-	restorer, err := tty.Get()
+	tty, restorer, err := callerTerminal("/dev/tty")
 	if err != nil {
 		return nil, err
 	}
