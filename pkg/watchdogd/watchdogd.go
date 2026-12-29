@@ -161,7 +161,14 @@ func (d *Daemon) StartServing(l *net.UnixListener) {
 func setupListener(uds string) (*net.UnixListener, func(), error) {
 	os.Remove(uds)
 
+	// bind(2) creates the socket file with mode 0777 masked by the ambient
+	// umask, and the daemon acts on the arm, disarm and stop operations of
+	// anyone who can connect to it. Narrowing the umask across the bind
+	// keeps the socket reachable by its owner only, without the window a
+	// chmod after the fact would leave open.
+	oldMask := unix.Umask(0o177)
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: uds, Net: "unix"})
+	unix.Umask(oldMask)
 	if err != nil {
 		return nil, nil, err
 	}
