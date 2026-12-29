@@ -7,6 +7,8 @@ package grub
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -77,5 +79,31 @@ func TestFindkeywordGrubEnv(t *testing.T) {
 				t.Errorf("findkeywordGrubEnv() = %v, want %v : %v", got, tt.want, err)
 			}
 		})
+	}
+}
+
+func TestGrubEnvEscapes(t *testing.T) {
+	root := t.TempDir()
+	const data = "# GRUB Environment Block\n" +
+		"note=first\\\nsaved_entry=part of note\n" +
+		"saved_entry=Linux\\\\rescue\\\\\n" +
+		"next_entry=normal\n" +
+		"empty=\n" +
+		"end=one=two"
+	if err := os.WriteFile(filepath.Join(root, "grubenv"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for key, want := range map[string]string{
+		"note":        "first\nsaved_entry=part of note",
+		"saved_entry": "Linux\\rescue\\",
+		"next_entry":  "normal",
+		"empty":       "",
+		"end":         "one=two",
+	} {
+		got, err := findkeywordGrubEnv("grubenv", root, key)
+		if err != nil || got != want {
+			t.Errorf("%s: got %q, %v, want %q", key, got, err, want)
+		}
 	}
 }

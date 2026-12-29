@@ -5,9 +5,13 @@
 package grub
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -94,4 +98,53 @@ func FuzzParseEnvFile(f *testing.F) {
 			t.Fatalf("Env files do not match: %#v - %#v", readEnv, rereadEnv)
 		}
 	})
+}
+
+func TestEnvValueLimit(t *testing.T) {
+	// Each short continuation contributes two decoded bytes.
+	atLimit := "note=" + strings.Repeat("x\\\n", bufio.MaxScanTokenSize/2)
+	env, err := ParseEnvFile(strings.NewReader(atLimit + "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(env.Vars["note"]); got != bufio.MaxScanTokenSize {
+		t.Fatalf("decoded length = %d, want %d", got, bufio.MaxScanTokenSize)
+	}
+
+	tooLong := atLimit + "x\nsaved_entry=Linux\n"
+	if _, err := ParseEnvFile(strings.NewReader(tooLong)); err == nil || !strings.Contains(err.Error(), "value exceeds") {
+		t.Errorf("ParseEnvFile error = %v, want value size error", err)
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "grubenv"), []byte(tooLong), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := findkeywordGrubEnv("grubenv", root, "saved_entry"); err == nil || !strings.Contains(err.Error(), "value exceeds") {
+		t.Errorf("findkeywordGrubEnv error = %v, want value size error", err)
+	}
+}
+
+func TestEnvFileEscapes(t *testing.T) {
+	const data = "# GRUB Environment Block\n" +
+		"note=first\\\n#second\\\nsaved_entry=part of note\n" +
+		"saved_entry=Linux\\\\rescue\\\\\n"
+	want := &EnvFile{Vars: map[string]string{
+		"note":        "first\n#second\nsaved_entry=part of note",
+		"saved_entry": "Linux\\rescue\\",
+	}}
+
+	got, err := ParseEnvFile(bytes.NewBufferString(data))
+	if err != nil {
+		t.Error(err)
+	} else if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("ParseEnvFile (-want +got):\n%s", diff)
+	}
+
+	var buf bytes.Buffer
+	if _, err := want.WriteTo(&buf); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(buf.Bytes(), []byte(data)) {
+		t.Errorf("unexpected encoding: %q", bytes.TrimRight(buf.Bytes(), "#"))
+	}
 }

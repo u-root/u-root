@@ -14,6 +14,7 @@
 package grub
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -157,15 +158,24 @@ func findkeywordGrubEnv(file string, fsRoot string, key string) (string, error) 
 	if err != nil {
 		return "", fmt.Errorf("[grubenv]:%w", err)
 	}
-	grubenv, err := uio.ReadAll(relNamesFile)
-	if err != nil {
-		return "", fmt.Errorf("[grubenv]:%w", err)
-	}
-	for line := range strings.SplitSeq(string(grubenv), "\n") {
-		vals := strings.SplitN(line, "=", 2)
-		if vals[0] == key {
-			return vals[1], nil
+	defer relNamesFile.Close()
+	s := bufio.NewScanner(relNamesFile)
+	for s.Scan() {
+		line := s.Text()
+		name, raw, ok := strings.Cut(line, "=")
+		if !ok || strings.HasPrefix(line, "#") {
+			continue
 		}
+		value, err := readEnvValue(s, raw)
+		if err != nil {
+			return "", fmt.Errorf("[grubenv]:%w", err)
+		}
+		if name == key {
+			return value, nil
+		}
+	}
+	if err := s.Err(); err != nil {
+		return "", fmt.Errorf("[grubenv]:%w", err)
 	}
 	return "", fmt.Errorf("%q:%w", key, errMissingKey)
 }
