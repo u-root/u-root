@@ -64,10 +64,18 @@ func (env *EnvFile) WriteTo(w io.Writer) (int64, error) {
 
 // A backslash quotes the next byte, including a physical line break.
 // Consume continuation lines even when the caller only wants a later key.
-func readEnvValue(s *bufio.Scanner, value string) string {
+func readEnvValue(s *bufio.Scanner, value string) (string, error) {
 	var decoded strings.Builder
 	for {
 		before, rest, found := strings.Cut(value, "\\")
+		// Bound the full value as well as each physical line.
+		size := decoded.Len() + len(before)
+		if found {
+			size++ // One escaped byte or a continued newline.
+		}
+		if size > bufio.MaxScanTokenSize {
+			return "", fmt.Errorf("grubenv value exceeds %d bytes", bufio.MaxScanTokenSize)
+		}
 		decoded.WriteString(before)
 		if !found {
 			break
@@ -83,7 +91,7 @@ func readEnvValue(s *bufio.Scanner, value string) string {
 		}
 		value = s.Text()
 	}
-	return decoded.String()
+	return decoded.String(), s.Err()
 }
 
 // ParseEnvFile reads a key-value pair GRUB environment file.
@@ -121,7 +129,11 @@ func ParseEnvFile(r io.Reader) (*EnvFile, error) {
 			return nil, fmt.Errorf("error parsing %q: either the key or value is empty: %q = %q", s.Text(), tokens[0], tokens[1])
 		}
 
-		conf.Vars[tokens[0]] = readEnvValue(s, tokens[1])
+		value, err := readEnvValue(s, tokens[1])
+		if err != nil {
+			return nil, err
+		}
+		conf.Vars[tokens[0]] = value
 	}
 	if err := s.Err(); err != nil {
 		return nil, err

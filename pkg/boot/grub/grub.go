@@ -166,9 +166,12 @@ func findkeywordGrubEnv(file string, fsRoot string, key string) (string, error) 
 		if !ok || strings.HasPrefix(line, "#") {
 			continue
 		}
-		value := readEnvValue(s, raw)
+		value, err := readEnvValue(s, raw)
+		if err != nil {
+			return "", fmt.Errorf("[grubenv]:%w", err)
+		}
 		if name == key {
-			return value, s.Err()
+			return value, nil
 		}
 	}
 	if err := s.Err(); err != nil {
