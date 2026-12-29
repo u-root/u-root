@@ -146,6 +146,30 @@ func TestBadSubsetNonce(t *testing.T) {
 	}
 }
 
+func TestBadNearMissNonce(t *testing.T) {
+	ctx := t.Context()
+	fds := allocPipeFDs(t, WithServeOnce())
+
+	serveErr := make(chan error)
+	go func() {
+		serveErr <- fds.Serve(ctx)
+	}()
+
+	// Same length as the real nonce, differing only in the last byte.
+	sfd, err := GetSharedFD(ctx, fds.UDSPath(), "some_noncf")
+	if err == nil {
+		t.Errorf("GetSharedFD(some_noncf): got (%d, nil), want (-1, non-nil error)", sfd)
+	}
+	testSharedOK(ctx, t, fds.UDSPath(), "some_nonce")
+
+	if err := fds.Close(); err != nil {
+		t.Errorf("Close: got %v, want nil", err)
+	}
+	if err := <-serveErr; err != nil {
+		t.Errorf("Serve: got %v, want nil", err)
+	}
+}
+
 func TestBadEmptyNonce(t *testing.T) {
 	ctx := t.Context()
 	fds := allocPipeFDs(t, WithServeOnce())
