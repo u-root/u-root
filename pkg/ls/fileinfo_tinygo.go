@@ -52,8 +52,8 @@ func FromOSFileInfo(path string, fi os.FileInfo) FileInfo {
 	var blkSize, blocks int64
 	if s, ok := fi.Sys().(*syscall.Stat_t); ok {
 		uID, gID, rdev = uint32(s.Uid), uint32(s.Gid), uint64(s.Rdev)
-		aTime = time.Unix(int64(s.Atim.Sec), s.Atim.Nsec)
-		cTime = time.Unix(int64(s.Ctim.Sec), s.Ctim.Nsec)
+		aTime = time.Unix(int64(s.Atim.Sec), int64(s.Atim.Nsec))
+		cTime = time.Unix(int64(s.Ctim.Sec), int64(s.Ctim.Nsec))
 		dev = uint64(s.Dev)
 		ino = s.Ino
 		nLink = uint64(s.Nlink)
