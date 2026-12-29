@@ -9,6 +9,7 @@ package crabefi
 import (
 	"debug/elf"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -20,6 +21,10 @@ import (
 // default 32-bit coreboot build is also ELF64, so the class alone is insufficient.
 // Use program headers: the note must survive stripping section/symbol tables.
 func validateEntryABI(file *elf.File) error {
+	return validateABINote(file, 1, "missing CrabEFI 64-bit entry ABI note; build the payload with --features entry64 or ./crabefi build --entry64")
+}
+
+func validateABINote(file *elf.File, noteType uint32, missing string) error {
 	for _, p := range file.Progs {
 		if p.Type != elf.PT_NOTE {
 			continue
@@ -38,7 +43,7 @@ func validateEntryABI(file *elf.File) error {
 			}
 			nameSize := align.Up(uint64(header.NameSize), 4)
 			descSize := align.Up(uint64(header.DescSize), 4)
-			if header.NameSize != 8 || header.Type != 1 {
+			if header.NameSize != 8 || header.Type != noteType {
 				if _, err := io.CopyN(io.Discard, r, int64(nameSize+descSize)); err != nil {
 					return fmt.Errorf("skip ELF note: %w", err)
 				}
@@ -55,17 +60,17 @@ func validateEntryABI(file *elf.File) error {
 				continue
 			}
 			if header.DescSize != 4 {
-				return fmt.Errorf("invalid CrabEFI entry ABI note size %d", header.DescSize)
+				return fmt.Errorf("invalid CrabEFI ABI note size %d", header.DescSize)
 			}
 			var version uint32
 			if err := binary.Read(r, binary.LittleEndian, &version); err != nil {
 				return fmt.Errorf("read CrabEFI entry ABI version: %w", err)
 			}
 			if version != 1 {
-				return fmt.Errorf("unsupported CrabEFI entry ABI version %d (want 1)", version)
+				return fmt.Errorf("unsupported CrabEFI ABI version %d (want 1)", version)
 			}
 			return nil
 		}
 	}
-	return fmt.Errorf("missing CrabEFI 64-bit entry ABI note; build the payload with --features entry64 or ./crabefi build --entry64")
+	return errors.New(missing)
 }

@@ -47,6 +47,29 @@ another payload, use `boot -crabefi=/path/to/payload`; an empty value disables
 the firmware entry. `boot -no-load` only lists the entries; `boot -no-exec`
 stages the selected one without leaving Linux.
 
+## Boot a network-supplied EFI application from memory
+
+The separate CrabEFI `memory-boot` profile consumes one staged PE/COFF EFI
+application without probing storage or running a boot menu:
+
+```sh
+# In the CrabEFI checkout:
+cargo build -p crabefi-coreboot --release --target x86_64-unknown-none \
+    --no-default-features --features memory-boot
+
+# Bundle the resulting ELF as /boot/crabefi.elf, and in LinuxBoot run:
+pxeboot -crabefi=/boot/crabefi.elf
+```
+
+This is opt-in: if the DHCP lease advertises a `.efi` file, `pxeboot` offers
+it as a CrabEFI entry; it handles other boot targets as before. To override the
+boot URL with `-file`, configure the interface first, since `-file` skips DHCP.
+Use `-efi-load-options` for the EFI application's UTF-16 load options, and
+optionally `-crabefi-serial=io,0x3f8,115200,1843200` to retain a UART console.
+Use only trusted DHCP servers and boot files; this profile does not establish
+Secure Boot. It does not provide EFI networking or a filesystem for the app.
+An EFI-stub Linux kernel with a built-in initramfs is one self-contained target.
+
 ## First-kernel requirements
 
 The first Linux kernel must provide:

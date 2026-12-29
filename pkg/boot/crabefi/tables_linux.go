@@ -54,6 +54,10 @@ type tableHeader struct {
 	TableEntries   uint32
 }
 type recordHeader struct{ Tag, Size uint32 }
+type handoffRecord struct {
+	tag  uint32
+	data any
+}
 type memoryRange struct {
 	Base, Size uint64
 	Kind       uint32
@@ -124,7 +128,7 @@ func relocateSMBIOS(entry, data []byte, address uint64) ([]byte, error) {
 
 // makeHandoff serializes the coreboot tables. A nil fb omits the framebuffer
 // record; CrabEFI then provides no Graphics Output Protocol.
-func makeHandoff(memory kexec.MemoryMap, base, rsdp uint64, fb *framebufferInfo, entry, data []byte) ([]byte, error) {
+func makeHandoff(memory kexec.MemoryMap, base, rsdp uint64, fb *framebufferInfo, entry, data []byte, extra ...handoffRecord) ([]byte, error) {
 	if len(data) > arenaSize-handoffOffset-smbiosDataOffset {
 		return nil, fmt.Errorf("SMBIOS exceeds handoff arena")
 	}
@@ -145,15 +149,12 @@ func makeHandoff(memory kexec.MemoryMap, base, rsdp uint64, fb *framebufferInfo,
 		}
 		ranges = append(ranges, memoryRange{uint64(r.Start), uint64(r.Size), kind})
 	}
-	type tableRecord struct {
-		tag  uint32
-		data any
-	}
-	records := []tableRecord{{tagMemory, ranges}, {tagRSDP, rsdp}}
+	records := []handoffRecord{{tagMemory, ranges}, {tagRSDP, rsdp}}
 	if fb != nil {
-		records = append(records, tableRecord{tagFramebuffer, *fb})
+		records = append(records, handoffRecord{tagFramebuffer, *fb})
 	}
-	records = append(records, tableRecord{tagCBMEMEntry, cbmemEntry{base + smbiosEntryOffset, uint32(smbiosDataOffset + len(data) - smbiosEntryOffset), cbmemIDSMBIOS}})
+	records = append(records, handoffRecord{tagCBMEMEntry, cbmemEntry{base + smbiosEntryOffset, uint32(smbiosDataOffset + len(data) - smbiosEntryOffset), cbmemIDSMBIOS}})
+	records = append(records, extra...)
 	var table bytes.Buffer
 	for _, r := range records {
 		body, err := binary.Append(nil, binary.LittleEndian, r.data)

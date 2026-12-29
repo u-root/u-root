@@ -17,6 +17,11 @@ import (
 const Supported = false
 
 // PrepareLoad is supported on amd64 Linux with the standard Go toolchain.
-func PrepareLoad(io.ReaderAt) (uintptr, kexec.Segments, error) {
+func PrepareLoad(payload io.ReaderAt) (uintptr, kexec.Segments, error) {
+	return PrepareLoadWithImage(payload, nil)
+}
+
+// PrepareLoadWithImage is supported on amd64 Linux with the standard Go toolchain.
+func PrepareLoadWithImage(io.ReaderAt, *MemoryImage) (uintptr, kexec.Segments, error) {
 	return 0, nil, fmt.Errorf("CrabEFI boot requires amd64 Linux and the standard Go toolchain")
 }
