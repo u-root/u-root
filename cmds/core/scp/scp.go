@@ -50,7 +50,7 @@ func scpSingleSource(w io.Writer, r io.Reader, pth string) error {
 		return err
 	}
 	filename := path.Base(pth)
-	fmt.Fprintf(w, "C0%o %d %s\n", s.Mode(), s.Size(), filename)
+	fmt.Fprintf(w, "C0%o %d %s\n", s.Mode().Perm(), s.Size(), filename)
 	if response(r) != SUCCESS {
 		return fmt.Errorf("response was not success")
 	}
@@ -80,7 +80,9 @@ func scpSingleSink(w io.Writer, r io.Reader, path string) error {
 		}
 		return fmt.Errorf("fscanf: %w", err)
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, mode)
+	// The mode comes from the peer, and os.OpenFile maps os.ModeSetuid,
+	// os.ModeSetgid and os.ModeSticky onto S_ISUID, S_ISGID and S_ISVTX.
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, mode.Perm())
 	if err != nil {
 		return fmt.Errorf("open error: %w", err)
 	}
