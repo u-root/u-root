@@ -25,6 +25,7 @@ var (
 	kernel     = flag.String("k", "", "Kernel image node name.")
 	initramfs  = flag.String("i", "", "InitRAMFS node name -- default none")
 	ringPath   = flag.String("r", "", "Path to PGP keyring. Enforces signature if non-empty path")
+	signedConf = flag.Bool("require-signed-config", false, "Only boot a configuration signed by a key in the keyring. Needs -r")
 	rsdpLookup = flag.Bool("rsdp", false, "Derive RSDP table pointer from environment")
 )
 
@@ -79,6 +80,7 @@ func main() {
 		}
 		f.KeyRing = ring
 	}
+	f.RequireSignedConfig = *signedConf
 
 	if err := f.Load(boot.WithVerbose(*debug)); err != nil {
 		log.Fatal(err)

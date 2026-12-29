@@ -8,6 +8,7 @@ package fit
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/u-root/u-root/pkg/boot"
 	"github.com/u-root/u-root/pkg/dt"
+	"github.com/u-root/u-root/pkg/vfile"
 )
 
 // Image is a Flattened Image Tree implementation for OSImage.
@@ -36,9 +38,50 @@ type Image struct {
 	BootRank int
 	// KeyRing is the optional set of public keys used to validate images at Load
 	KeyRing openpgp.KeyRing
+	// RequireSignedConfig makes Load fail if the configuration isn't signed
+	// by a key in KeyRing. Otherwise Load accepts an unsigned configuration
+	// as long as the images themselves are signed, which doesn't stop signed
+	// images from being combined in another way or the ramdisk from being
+	// left out. A configuration that has a signature is always verified.
+	RequireSignedConfig bool
+
+	// raw is the FDT that Root was read from.
+	raw []byte
 }
 
 var _ = boot.OSImage(&Image{})
+
+// readFDT reads an FDT and also returns the bytes it was read from.
+func readFDT(r io.ReadSeeker) (*dt.FDT, []byte, error) {
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return nil, nil, err
+	}
+	// The magic number and the total size. r may be large and not an FDT, so
+	// don't read more before checking them.
+	var h [8]byte
+	if _, err := io.ReadFull(r, h[:]); err != nil {
+		return nil, nil, fmt.Errorf("reading FDT header: %w", err)
+	}
+	if magic := binary.BigEndian.Uint32(h[:]); magic != dt.Magic {
+		return nil, nil, fmt.Errorf("invalid FDT magic, got %#08x, expected %#08x", magic, dt.Magic)
+	}
+	size := binary.BigEndian.Uint32(h[4:])
+	if size > dt.MaxTotalSize {
+		return nil, nil, fmt.Errorf("FDT too large, %d > %d", size, dt.MaxTotalSize)
+	}
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return nil, nil, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(r, int64(size)))
+	if err != nil {
+		return nil, nil, err
+	}
+	fdt, err := dt.ReadFDT(bytes.NewReader(raw))
+	if err != nil {
+		return nil, nil, err
+	}
+	return fdt, raw, nil
+}
 
 // New returns a new image initialized with a file containing an FDT.
 func New(n string) (*Image, error) {
@@ -47,17 +90,17 @@ func New(n string) (*Image, error) {
 		return nil, err
 	}
 	defer f.Close()
-	fdt, err := dt.ReadFDT(f)
+	fdt, raw, err := readFDT(f)
 	if err != nil {
 		return nil, err
 	}
-	return &Image{name: n, Root: fdt}, nil
+	return &Image{name: n, Root: fdt, raw: raw}, nil
 }
 
 // ParseConfig reads r for a FIT image and returns a OSImage for each
 // configuration parsed.
 func ParseConfig(r io.ReadSeeker) ([]Image, error) {
-	fdt, err := dt.ReadFDT(r)
+	fdt, raw, err := readFDT(r)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +110,7 @@ func ParseConfig(r io.ReadSeeker) ([]Image, error) {
 	cn, _ := configs.ListChildNodes()
 
 	for _, n := range cn {
-		i := Image{name: n, Root: fdt, ConfigOverride: n}
+		i := Image{name: n, Root: fdt, ConfigOverride: n, raw: raw}
 
 		kn, in, err := i.LoadConfig()
 
@@ -121,37 +164,65 @@ func (i *Image) Load(opts ...boot.LoadOption) error {
 		Cmdline: i.Cmdline,
 	}
 
-	if i.KeyRing != nil {
-		kr, err := i.ReadSignedImage(i.Kernel, i.KeyRing)
-		if err != nil {
-			return err
-		}
-		image.Kernel = kr
-	} else {
-		kr, err := i.ReadImage(i.Kernel)
-		if err != nil {
-			return err
-		}
-		image.Kernel = kr
+	read, err := i.imageReader()
+	if err != nil {
+		return err
 	}
 
+	kr, err := read(i.Kernel)
+	if err != nil {
+		return err
+	}
+	image.Kernel = kr
+
 	if len(i.InitRAMFS) != 0 {
-		if i.KeyRing != nil {
-			ir, err := i.ReadSignedImage(i.InitRAMFS, i.KeyRing)
-			if err != nil {
-				return err
-			}
-			image.Initrd = ir
-		} else {
-			ir, err := i.ReadImage(i.InitRAMFS)
-			if err != nil {
-				return err
-			}
-			image.Initrd = ir
+		ir, err := read(i.InitRAMFS)
+		if err != nil {
+			return err
 		}
+		image.Initrd = ir
 	}
 
 	return loadImage(image, opts...)
+}
+
+// imageReader returns the function that Load reads images with, which verifies
+// them if there is a KeyRing.
+func (i *Image) imageReader() (func(string) (*bytes.Reader, error), error) {
+	if i.KeyRing == nil {
+		if i.RequireSignedConfig {
+			return nil, vfile.ErrNoKeyRing
+		}
+		return i.ReadImage, nil
+	}
+
+	config, err := i.configNode()
+	if err != nil && i.RequireSignedConfig {
+		return nil, err
+	}
+	if i.RequireSignedConfig || (err == nil && len(childrenWithPrefix(config, "signature")) > 0) {
+		nodes, err := i.verifyConfig(config, i.KeyRing)
+		if err != nil {
+			return nil, err
+		}
+		// The images have to be used the way the configuration says.
+		kernel, ramdisk, err := i.LoadConfig()
+		if err != nil {
+			return nil, err
+		}
+		if i.Kernel != kernel || i.InitRAMFS != ramdisk {
+			return nil, fmt.Errorf("kernel %q and initramfs %q are not the ones of the signed configuration %s, %q and %q",
+				i.Kernel, i.InitRAMFS, config.Name, kernel, ramdisk)
+		}
+		return func(name string) (*bytes.Reader, error) {
+			return i.readHashedImage(name, nodes)
+		}, nil
+	}
+
+	fmt.Printf("Warning: the configuration is not signed, so only the images are verified, not which of them are used\n")
+	return func(name string) (*bytes.Reader, error) {
+		return i.ReadSignedImage(name, i.KeyRing)
+	}, nil
 }
 
 // ReadImage reads an image node from an FDT and returns the `data` contents.

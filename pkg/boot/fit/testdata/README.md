@@ -33,3 +33,20 @@ gpg --delete-key $key0 $key1
 ```shell
 mkimage -f fitimage.its fitimage.itb
 ```
+
+# How to create the FIT image with signed configurations
+
+* create another dummy initramfs
+```shell
+yes "i1" | tr -d '\n' | head -c $IMAGE_SIZE > $tmp_dir/dummy_initramfs_1.cpio
+```
+
+* export key0 as key0.key, an RSA private key in PEM format, and create the certificate that mkimage needs
+```shell
+openssl req -batch -new -x509 -key key0.key -out key0.crt
+```
+
+* create and sign itb file
+```shell
+mkimage -f signedconfig.its -k . -r signedconfig.itb
+```
