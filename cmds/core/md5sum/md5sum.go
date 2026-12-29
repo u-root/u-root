@@ -7,20 +7,13 @@ package main
 
 import (
 	"crypto/md5"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
 	"os"
-
-	"github.com/u-root/u-root/pkg/uroot/util"
 )
-
-var usage = "md5sum: md5sum <File Name>"
-
-func init() {
-	flag.Usage = util.Usage(flag.Usage, usage)
-}
 
 func calculateMd5Sum(r io.Reader) ([]byte, error) {
 	md5Generator := md5.New()
@@ -30,40 +23,47 @@ func calculateMd5Sum(r io.Reader) ([]byte, error) {
 	return md5Generator.Sum(nil), nil
 }
 
-func md5Sum(w io.Writer, r io.Reader, args ...string) error {
-	var err error
-
+func md5Sum(r io.Reader, w io.Writer, args ...string) error {
 	if len(args) == 0 {
 		h, err := calculateMd5Sum(r)
 		if err != nil {
-			fmt.Println("Error getting input.")
 			return err
 		}
 		_, err = fmt.Fprintf(w, "%x\n", h)
 		if err != nil {
 			return err
 		}
-	} else {
-		fileDesc, err := os.Open(args[0])
+
+		return nil
+	}
+
+	var errs error
+	for _, arg := range args {
+		fileDesc, err := os.Open(arg)
 		if err != nil {
-			return err
+			errs = errors.Join(errs, err)
+			continue
 		}
+
 		defer fileDesc.Close()
 		h, err := calculateMd5Sum(fileDesc)
 		if err != nil {
-			return err
+			errs = errors.Join(errs, err)
+			continue
 		}
+
 		_, err = fmt.Fprintf(w, "%x %s\n", h, args[0])
 		if err != nil {
-			return err
+			errs = errors.Join(errs, err)
 		}
 	}
-	return err
+
+	return errs
 }
 
 func main() {
 	flag.Parse()
-	if err := md5Sum(os.Stdout, os.Stdin, flag.Args()...); err != nil {
+	if err := md5Sum(os.Stdin, os.Stdout, flag.Args()...); err != nil {
 		log.Fatal(err)
 	}
 }

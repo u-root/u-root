@@ -130,31 +130,41 @@ type cmd struct {
 // If we are only looking for a match, we exit as soon as the condition is met.
 // "match" means result of re.Match == match flag.
 func (c *cmd) grep(f *grepCommand, re *regexp.Regexp) (ok bool) {
-	r := bufio.NewScanner(f.rc)
+	r := bufio.NewReader(f.rc)
 	defer f.rc.Close()
 	var lineNum int
-	for r.Scan() {
-		line := r.Text()
-		var m bool
-		switch {
-		case c.fixed && c.caseInsensitive:
-			m = strings.Contains(strings.ToLower(line), strings.ToLower(c.expr))
-		case c.fixed && !c.caseInsensitive:
-			m = strings.Contains(line, c.expr)
-		default:
-			m = re.MatchString(line)
-		}
-		if m != c.invert {
-			// in quiet mode, exit before the first match
-			if c.quiet {
-				return false
+	for {
+		line, err := r.ReadString('\n')
+		if len(line) > 0 {
+			line = strings.TrimSuffix(line, "\n")
+			line = strings.TrimSuffix(line, "\r")
+			var m bool
+			switch {
+			case c.fixed && c.caseInsensitive:
+				m = strings.Contains(strings.ToLower(line), strings.ToLower(c.expr))
+			case c.fixed && !c.caseInsensitive:
+				m = strings.Contains(line, c.expr)
+			default:
+				m = re.MatchString(line)
 			}
-			c.printMatch(f, line, lineNum+1, m)
-			if c.noShowMatch {
-				break
+			if m != c.invert {
+				// in quiet mode, exit before the first match
+				if c.quiet {
+					return false
+				}
+				c.printMatch(f, line, lineNum+1, m)
+				if c.noShowMatch {
+					break
+				}
 			}
+			lineNum++
 		}
-		lineNum++
+		if err != nil {
+			if err != io.EOF && c.stderr != nil {
+				fmt.Fprintf(c.stderr, "grep: %v: %v\n", f.name, err)
+			}
+			break
+		}
 	}
 	c.stdout.Flush()
 	return true
@@ -228,9 +238,12 @@ func (c *cmd) run() error {
 					fmt.Fprintf(c.stderr, "grep: %v: %v\n", name, err)
 					return nil
 				}
-				if fi.IsDir() && !c.recursive {
-					fmt.Fprintf(c.stderr, "grep: %v: Is a directory\n", name)
-					return filepath.SkipDir
+				if fi.IsDir() {
+					if !c.recursive {
+						fmt.Fprintf(c.stderr, "grep: %v: Is a directory\n", name)
+						return filepath.SkipDir
+					}
+					return nil
 				}
 				fp, err := os.Open(name)
 				if err != nil {
