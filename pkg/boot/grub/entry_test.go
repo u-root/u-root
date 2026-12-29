@@ -95,3 +95,28 @@ func FuzzParseEnvFile(f *testing.F) {
 		}
 	})
 }
+
+func TestEnvFileEscapes(t *testing.T) {
+	const data = "# GRUB Environment Block\n" +
+		"note=first\\\n#second\\\nsaved_entry=part of note\n" +
+		"saved_entry=Linux\\\\rescue\\\\\n"
+	want := &EnvFile{Vars: map[string]string{
+		"note":        "first\n#second\nsaved_entry=part of note",
+		"saved_entry": "Linux\\rescue\\",
+	}}
+
+	got, err := ParseEnvFile(bytes.NewBufferString(data))
+	if err != nil {
+		t.Error(err)
+	} else if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("ParseEnvFile (-want +got):\n%s", diff)
+	}
+
+	var buf bytes.Buffer
+	if _, err := want.WriteTo(&buf); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(buf.Bytes(), []byte(data)) {
+		t.Errorf("unexpected encoding: %q", bytes.TrimRight(buf.Bytes(), "#"))
+	}
+}

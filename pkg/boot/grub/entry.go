@@ -41,11 +41,12 @@ func (env *EnvFile) WriteTo(w io.Writer) (int64, error) {
 	}
 	sort.Strings(keys)
 
+	escape := strings.NewReplacer("\\", "\\\\", "\n", "\\\n")
 	for _, k := range keys {
 		if len(env.Vars[k]) > 0 {
 			b.WriteString(k)
 			b.WriteString("=")
-			b.WriteString(env.Vars[k])
+			b.WriteString(escape.Replace(env.Vars[k]))
 			b.WriteString("\n")
 		}
 	}
@@ -59,6 +60,30 @@ func (env *EnvFile) WriteTo(w io.Writer) (int64, error) {
 	}
 
 	return b.WriteTo(w)
+}
+
+// A backslash quotes the next byte, including a physical line break.
+// Consume continuation lines even when the caller only wants a later key.
+func readEnvValue(s *bufio.Scanner, value string) string {
+	var decoded strings.Builder
+	for {
+		before, rest, found := strings.Cut(value, "\\")
+		decoded.WriteString(before)
+		if !found {
+			break
+		}
+		if rest != "" {
+			decoded.WriteByte(rest[0])
+			value = rest[1:]
+			continue
+		}
+		decoded.WriteByte('\n')
+		if !s.Scan() {
+			break
+		}
+		value = s.Text()
+	}
+	return decoded.String()
 }
 
 // ParseEnvFile reads a key-value pair GRUB environment file.
@@ -96,8 +121,7 @@ func ParseEnvFile(r io.Reader) (*EnvFile, error) {
 			return nil, fmt.Errorf("error parsing %q: either the key or value is empty: %q = %q", s.Text(), tokens[0], tokens[1])
 		}
 
-		key, value := tokens[0], tokens[1]
-		conf.Vars[key] = value
+		conf.Vars[tokens[0]] = readEnvValue(s, tokens[1])
 	}
 	if err := s.Err(); err != nil {
 		return nil, err
