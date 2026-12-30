@@ -20,26 +20,35 @@
 //  -q, --quiet                Don't print matches; exit on first match
 //  -r, --recursive            recursive
 //  -e, --regexp string        Pattern to match
+//
+// Exit status:
+//
+//	0 if a line is selected, 1 if none is, and 2 in all other cases:
+//	no such file, permission denied, etc.
+//	With -q, it is 0 as soon as a line is selected, even after an error.
 
 package main
 
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"log"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/u-root/u-root/pkg/uroot/unixflag"
 )
 
-var errQuiet = fmt.Errorf("not found")
+// errMatch means that there was not a match.
+var errMatch = errors.New("no match")
 
 type params struct {
 	expr string
@@ -107,10 +116,11 @@ func run(stdin io.ReadCloser, stdout io.Writer, stderr io.Writer, args []string)
 
 func main() {
 	if err := run(os.Stdin, os.Stdout, os.Stderr, os.Args); err != nil {
-		if err == errQuiet {
+		if errors.Is(err, errMatch) {
 			os.Exit(1)
 		}
-		log.Fatal(err)
+		// run has already written the errors to stderr
+		os.Exit(2)
 	}
 }
 
@@ -123,6 +133,7 @@ type cmd struct {
 	params
 	matchCount int
 	showName   bool
+	err        error // the errors of the files
 }
 
 // grep reads data from the os.File embedded in grepCommand.
@@ -160,8 +171,11 @@ func (c *cmd) grep(f *grepCommand, re *regexp.Regexp) (ok bool) {
 			lineNum++
 		}
 		if err != nil {
-			if err != io.EOF && c.stderr != nil {
-				fmt.Fprintf(c.stderr, "grep: %v: %v\n", f.name, err)
+			if err != io.EOF {
+				c.err = errors.Join(c.err, err)
+				if c.stderr != nil {
+					fmt.Fprintf(c.stderr, "grep: %v: %v\n", f.name, err)
+				}
 			}
 			break
 		}
@@ -236,11 +250,13 @@ func (c *cmd) run() error {
 			err := filepath.Walk(v, func(name string, fi os.FileInfo, err error) error {
 				if err != nil {
 					fmt.Fprintf(c.stderr, "grep: %v: %v\n", name, err)
+					c.err = errors.Join(c.err, err)
 					return nil
 				}
 				if fi.IsDir() {
 					if !c.recursive {
 						fmt.Fprintf(c.stderr, "grep: %v: Is a directory\n", name)
+						c.err = errors.Join(c.err, &fs.PathError{Op: "read", Path: name, Err: syscall.EISDIR})
 						return filepath.SkipDir
 					}
 					return nil
@@ -248,6 +264,7 @@ func (c *cmd) run() error {
 				fp, err := os.Open(name)
 				if err != nil {
 					fmt.Fprintf(c.stderr, "can't open %s: %v\n", name, err)
+					c.err = errors.Join(c.err, err)
 					return nil
 				}
 				defer fp.Close()
@@ -265,12 +282,16 @@ func (c *cmd) run() error {
 			}
 		}
 	}
-	if c.quiet {
-		return errQuiet
-	}
-	if c.count {
+	if c.count && !c.quiet {
 		c.stdout.Write(strconv.AppendUint(nil, uint64(c.matchCount), 10))
 		c.stdout.WriteByte('\n')
+	}
+	if c.err != nil {
+		return c.err
+	}
+	// in quiet mode, a match has already returned above
+	if c.matchCount == 0 {
+		return errMatch
 	}
 	return nil
 }

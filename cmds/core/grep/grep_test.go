@@ -7,16 +7,20 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/iotest"
 )
 
 // GrepTest is a table-driven which spawns grep with a variety of options and inputs.
-// We need to look at any output data, as well as exit status (errQuite) for things like the -q switch.
+// We need to look at any output data, as well as exit status (errMatch) for things like the -q switch.
 func TestStdinGrep(t *testing.T) {
 	tests := []struct {
 		input  string
@@ -50,7 +54,7 @@ func TestStdinGrep(t *testing.T) {
 		{
 			input:  "hix\n",
 			output: "",
-			err:    nil,
+			err:    errMatch,
 			p:      params{caseInsensitive: true},
 			args:   []string{"hox"},
 		},
@@ -82,9 +86,30 @@ func TestStdinGrep(t *testing.T) {
 			args:   []string{"hix"},
 		},
 		{
+			input:  "hix\n",
+			output: "0\n",
+			err:    errMatch,
+			p:      params{count: true},
+			args:   []string{"hox"},
+		},
+		{
+			input:  "hix\n",
+			output: "",
+			err:    errMatch,
+			p:      params{invert: true},
+			args:   []string{"hix"},
+		},
+		{
+			input:  "hix\n",
+			output: "",
+			err:    errMatch,
+			p:      params{noShowMatch: true},
+			args:   []string{"hox"},
+		},
+		{
 			input:  "hix",
 			output: "",
-			err:    errQuiet,
+			err:    errMatch,
 			p:      params{quiet: true},
 			args:   []string{"hello"},
 		},
@@ -222,7 +247,7 @@ func TestFilesGrep(t *testing.T) {
 		},
 		{
 			output: fmt.Sprintf("grep: %v: Is a directory\n", tmpDir),
-			err:    filepath.SkipDir,
+			err:    syscall.EISDIR,
 			p:      params{recursive: false},
 			args:   []string{"hix", tmpDir},
 		},
@@ -246,9 +271,29 @@ func TestFilesGrep(t *testing.T) {
 		{
 			output:  fmt.Sprintf("grep: %s", tmpDir+"1"),
 			partial: true,
-			err:     errQuiet,
+			err:     fs.ErrNotExist,
 			p:       params{quiet: true},
 			args:    []string{"nix", tmpDir + "1"},
+		},
+		{
+			output: "",
+			err:    errMatch,
+			args:   []string{"goodbye", f1.Name(), f2.Name()},
+		},
+		{
+			// a match does not hide the error
+			output:  fmt.Sprintf("%s:nix\ngrep: %s", f1.Name(), tmpDir+"1"),
+			partial: true,
+			err:     fs.ErrNotExist,
+			args:    []string{"nix", f1.Name(), tmpDir + "1"},
+		},
+		{
+			// unless in quiet mode
+			output:  fmt.Sprintf("grep: %s", tmpDir+"1"),
+			partial: true,
+			err:     nil,
+			p:       params{quiet: true},
+			args:    []string{"nix", tmpDir + "1", f1.Name()},
 		},
 	}
 
@@ -264,12 +309,8 @@ func TestFilesGrep(t *testing.T) {
 				args:   test.args,
 			}
 			err := cmd.run()
-			if test.err == nil && err != nil {
-				t.Errorf("got %v, want nil", err)
-			} else if err != nil {
-				if !strings.Contains(err.Error(), test.err.Error()) {
-					t.Errorf("got %v, want %v", err, test.err)
-				}
+			if !errors.Is(err, test.err) {
+				t.Errorf("got err %v, want %v", err, test.err)
 			}
 
 			res := stdout.String()
@@ -277,6 +318,41 @@ func TestFilesGrep(t *testing.T) {
 				t.Errorf("got %v, want %v", res, test.output)
 			}
 		})
+	}
+}
+
+func TestFileErrors(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing")
+
+	var stdout bytes.Buffer
+	cmd := cmd{
+		stdout: bufio.NewWriter(&stdout),
+		stderr: &stdout,
+		args:   []string{"nix", missing, dir},
+	}
+	err := cmd.run()
+	for _, want := range []error{fs.ErrNotExist, syscall.EISDIR} {
+		if !errors.Is(err, want) {
+			t.Errorf("got err %v, want it to wrap %v", err, want)
+		}
+	}
+}
+
+func TestReadError(t *testing.T) {
+	want := errors.New("read failed")
+	rc := io.NopCloser(io.MultiReader(strings.NewReader("nix\n"), iotest.ErrReader(want)))
+
+	var stdout, stderr bytes.Buffer
+	// a match does not hide the error
+	if err := run(rc, &stdout, &stderr, []string{"grep", "nix"}); !errors.Is(err, want) {
+		t.Errorf("got err %v, want %v", err, want)
+	}
+	if got := stdout.String(); got != "nix\n" {
+		t.Errorf("got out %q, want %q", got, "nix\n")
+	}
+	if got := stderr.String(); got != "grep: <stdin>: read failed\n" {
+		t.Errorf("got stderr %q, want %q", got, "grep: <stdin>: read failed\n")
 	}
 }
 
