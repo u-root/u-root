@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/iotest"
 )
 
 // GrepTest is a table-driven which spawns grep with a variety of options and inputs.
@@ -335,6 +336,23 @@ func TestFileErrors(t *testing.T) {
 		if !errors.Is(err, want) {
 			t.Errorf("got err %v, want it to wrap %v", err, want)
 		}
+	}
+}
+
+func TestReadError(t *testing.T) {
+	want := errors.New("read failed")
+	rc := io.NopCloser(io.MultiReader(strings.NewReader("nix\n"), iotest.ErrReader(want)))
+
+	var stdout, stderr bytes.Buffer
+	// a match does not hide the error
+	if err := run(rc, &stdout, &stderr, []string{"grep", "nix"}); !errors.Is(err, want) {
+		t.Errorf("got err %v, want %v", err, want)
+	}
+	if got := stdout.String(); got != "nix\n" {
+		t.Errorf("got out %q, want %q", got, "nix\n")
+	}
+	if got := stderr.String(); got != "grep: <stdin>: read failed\n" {
+		t.Errorf("got stderr %q, want %q", got, "grep: <stdin>: read failed\n")
 	}
 }
 
