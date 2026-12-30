@@ -225,6 +225,26 @@ func TestLastNLines(t *testing.T) {
 			output: []byte{'\n'},
 			n:      1,
 		},
+		{
+			input:  []byte{'\n', 'a', 'b', 'c', '\n'},
+			output: []byte{'a', 'b', 'c', '\n'},
+			n:      1,
+		},
+		{
+			input:  []byte{'\n', '\n'},
+			output: []byte{'\n'},
+			n:      1,
+		},
+		{
+			input:  []byte{'\n', 'a', '\n', 'b', '\n'},
+			output: []byte{'a', '\n', 'b', '\n'},
+			n:      2,
+		},
+		{
+			input:  []byte{'\n', 'a', '\n', 'b', '\n'},
+			output: []byte{'\n', 'a', '\n', 'b', '\n'},
+			n:      3,
+		},
 	}
 
 	for _, test := range tests {

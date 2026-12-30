@@ -87,11 +87,7 @@ func lastNLines(buf []byte, n int) []byte {
 				break
 			}
 			foundLines++
-			if len(slice) > 1 && slice[idx-1] == '\n' {
-				slice = slice[:idx]
-			} else {
-				slice = slice[:idx-1]
-			}
+			slice = slice[:idx]
 		}
 		if idx == -1 {
 			// if there are less than `numLines` lines, use all what we have read
