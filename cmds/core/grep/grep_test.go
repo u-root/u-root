@@ -19,7 +19,7 @@ import (
 )
 
 // GrepTest is a table-driven which spawns grep with a variety of options and inputs.
-// We need to look at any output data, as well as exit status (errQuiet, errFile) for things like the -q switch.
+// We need to look at any output data, as well as exit status (errMatch) for things like the -q switch.
 func TestStdinGrep(t *testing.T) {
 	tests := []struct {
 		input  string
@@ -53,7 +53,7 @@ func TestStdinGrep(t *testing.T) {
 		{
 			input:  "hix\n",
 			output: "",
-			err:    errQuiet,
+			err:    errMatch,
 			p:      params{caseInsensitive: true},
 			args:   []string{"hox"},
 		},
@@ -87,28 +87,28 @@ func TestStdinGrep(t *testing.T) {
 		{
 			input:  "hix\n",
 			output: "0\n",
-			err:    errQuiet,
+			err:    errMatch,
 			p:      params{count: true},
 			args:   []string{"hox"},
 		},
 		{
 			input:  "hix\n",
 			output: "",
-			err:    errQuiet,
+			err:    errMatch,
 			p:      params{invert: true},
 			args:   []string{"hix"},
 		},
 		{
 			input:  "hix\n",
 			output: "",
-			err:    errQuiet,
+			err:    errMatch,
 			p:      params{noShowMatch: true},
 			args:   []string{"hox"},
 		},
 		{
 			input:  "hix",
 			output: "",
-			err:    errQuiet,
+			err:    errMatch,
 			p:      params{quiet: true},
 			args:   []string{"hello"},
 		},
@@ -246,7 +246,7 @@ func TestFilesGrep(t *testing.T) {
 		},
 		{
 			output: fmt.Sprintf("grep: %v: Is a directory\n", tmpDir),
-			err:    errFile,
+			err:    syscall.EISDIR,
 			p:      params{recursive: false},
 			args:   []string{"hix", tmpDir},
 		},
@@ -270,20 +270,20 @@ func TestFilesGrep(t *testing.T) {
 		{
 			output:  fmt.Sprintf("grep: %s", tmpDir+"1"),
 			partial: true,
-			err:     errFile,
+			err:     fs.ErrNotExist,
 			p:       params{quiet: true},
 			args:    []string{"nix", tmpDir + "1"},
 		},
 		{
 			output: "",
-			err:    errQuiet,
+			err:    errMatch,
 			args:   []string{"goodbye", f1.Name(), f2.Name()},
 		},
 		{
 			// a match does not hide the error
 			output:  fmt.Sprintf("%s:nix\ngrep: %s", f1.Name(), tmpDir+"1"),
 			partial: true,
-			err:     errFile,
+			err:     fs.ErrNotExist,
 			args:    []string{"nix", f1.Name(), tmpDir + "1"},
 		},
 		{
@@ -331,7 +331,7 @@ func TestFileErrors(t *testing.T) {
 		args:   []string{"nix", missing, dir},
 	}
 	err := cmd.run()
-	for _, want := range []error{errFile, fs.ErrNotExist, syscall.EISDIR} {
+	for _, want := range []error{fs.ErrNotExist, syscall.EISDIR} {
 		if !errors.Is(err, want) {
 			t.Errorf("got err %v, want it to wrap %v", err, want)
 		}
@@ -351,4 +351,31 @@ func TestDefaultParams(t *testing.T) {
 	if res != "hix\n" {
 		t.Errorf("got out %q, want %q", res, "hix\n")
 	}
+}
+
+func TestGrepLongLine(t *testing.T) {
+	longLine := strings.Repeat("x", 70000)
+	input := "first\n" + longLine + "\nneedle\n"
+
+	t.Run("matches line after >64KiB line", func(t *testing.T) {
+		var stdout bytes.Buffer
+		rc := io.NopCloser(strings.NewReader(input))
+		if err := run(rc, &stdout, &stdout, []string{"grep", "needle"}); err != nil {
+			t.Fatalf("got err %v, want nil", err)
+		}
+		if got := stdout.String(); got != "needle\n" {
+			t.Errorf("got %q, want %q", got, "needle\n")
+		}
+	})
+
+	t.Run("counts all lines including >64KiB line", func(t *testing.T) {
+		var stdout bytes.Buffer
+		rc := io.NopCloser(strings.NewReader(input))
+		if err := run(rc, &stdout, &stdout, []string{"grep", "-c", "."}); err != nil {
+			t.Fatalf("got err %v, want nil", err)
+		}
+		if got := stdout.String(); got != "3\n" {
+			t.Errorf("got %q, want %q", got, "3\n")
+		}
+	})
 }

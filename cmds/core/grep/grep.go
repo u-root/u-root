@@ -23,7 +23,8 @@
 //
 // Exit status:
 //
-//	0 if a line is selected, 1 if none is, and 2 if a file cannot be read.
+//	0 if a line is selected, 1 if none is, and 2 in all other cases:
+//	no such file, permission denied, etc.
 //	With -q, it is 0 as soon as a line is selected, even after an error.
 
 package main
@@ -36,7 +37,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -47,13 +47,8 @@ import (
 	"github.com/u-root/u-root/pkg/uroot/unixflag"
 )
 
-var (
-	// errQuiet means that no line was selected.
-	errQuiet = fmt.Errorf("not found")
-	// errFile means that a file could not be read. It is joined with
-	// the errors of the files.
-	errFile = fmt.Errorf("cannot read file")
-)
+// errMatch means that there was not a match.
+var errMatch = errors.New("no match")
 
 type params struct {
 	expr string
@@ -121,14 +116,11 @@ func run(stdin io.ReadCloser, stdout io.Writer, stderr io.Writer, args []string)
 
 func main() {
 	if err := run(os.Stdin, os.Stdout, os.Stderr, os.Args); err != nil {
-		if err == errQuiet {
+		if errors.Is(err, errMatch) {
 			os.Exit(1)
 		}
-		if errors.Is(err, errFile) {
-			// run has already written the reason for each file to stderr
-			os.Exit(2)
-		}
-		log.Fatal(err)
+		// run has already written the errors to stderr
+		os.Exit(2)
 	}
 }
 
@@ -141,7 +133,7 @@ type cmd struct {
 	params
 	matchCount int
 	showName   bool
-	fileErr    error
+	err        error // the errors of the files
 }
 
 // grep reads data from the os.File embedded in grepCommand.
@@ -149,31 +141,44 @@ type cmd struct {
 // If we are only looking for a match, we exit as soon as the condition is met.
 // "match" means result of re.Match == match flag.
 func (c *cmd) grep(f *grepCommand, re *regexp.Regexp) (ok bool) {
-	r := bufio.NewScanner(f.rc)
+	r := bufio.NewReader(f.rc)
 	defer f.rc.Close()
 	var lineNum int
-	for r.Scan() {
-		line := r.Text()
-		var m bool
-		switch {
-		case c.fixed && c.caseInsensitive:
-			m = strings.Contains(strings.ToLower(line), strings.ToLower(c.expr))
-		case c.fixed && !c.caseInsensitive:
-			m = strings.Contains(line, c.expr)
-		default:
-			m = re.MatchString(line)
-		}
-		if m != c.invert {
-			// in quiet mode, exit before the first match
-			if c.quiet {
-				return false
+	for {
+		line, err := r.ReadString('\n')
+		if len(line) > 0 {
+			line = strings.TrimSuffix(line, "\n")
+			line = strings.TrimSuffix(line, "\r")
+			var m bool
+			switch {
+			case c.fixed && c.caseInsensitive:
+				m = strings.Contains(strings.ToLower(line), strings.ToLower(c.expr))
+			case c.fixed && !c.caseInsensitive:
+				m = strings.Contains(line, c.expr)
+			default:
+				m = re.MatchString(line)
 			}
-			c.printMatch(f, line, lineNum+1, m)
-			if c.noShowMatch {
-				break
+			if m != c.invert {
+				// in quiet mode, exit before the first match
+				if c.quiet {
+					return false
+				}
+				c.printMatch(f, line, lineNum+1, m)
+				if c.noShowMatch {
+					break
+				}
 			}
+			lineNum++
 		}
-		lineNum++
+		if err != nil {
+			if err != io.EOF {
+				c.err = errors.Join(c.err, err)
+				if c.stderr != nil {
+					fmt.Fprintf(c.stderr, "grep: %v: %v\n", f.name, err)
+				}
+			}
+			break
+		}
 	}
 	c.stdout.Flush()
 	return true
@@ -245,18 +250,21 @@ func (c *cmd) run() error {
 			err := filepath.Walk(v, func(name string, fi os.FileInfo, err error) error {
 				if err != nil {
 					fmt.Fprintf(c.stderr, "grep: %v: %v\n", name, err)
-					c.fileErr = errors.Join(c.fileErr, err)
+					c.err = errors.Join(c.err, err)
 					return nil
 				}
-				if fi.IsDir() && !c.recursive {
-					fmt.Fprintf(c.stderr, "grep: %v: Is a directory\n", name)
-					c.fileErr = errors.Join(c.fileErr, &fs.PathError{Op: "read", Path: name, Err: syscall.EISDIR})
-					return filepath.SkipDir
+				if fi.IsDir() {
+					if !c.recursive {
+						fmt.Fprintf(c.stderr, "grep: %v: Is a directory\n", name)
+						c.err = errors.Join(c.err, &fs.PathError{Op: "read", Path: name, Err: syscall.EISDIR})
+						return filepath.SkipDir
+					}
+					return nil
 				}
 				fp, err := os.Open(name)
 				if err != nil {
 					fmt.Fprintf(c.stderr, "can't open %s: %v\n", name, err)
-					c.fileErr = errors.Join(c.fileErr, err)
+					c.err = errors.Join(c.err, err)
 					return nil
 				}
 				defer fp.Close()
@@ -278,12 +286,12 @@ func (c *cmd) run() error {
 		c.stdout.Write(strconv.AppendUint(nil, uint64(c.matchCount), 10))
 		c.stdout.WriteByte('\n')
 	}
-	if c.fileErr != nil {
-		return errors.Join(errFile, c.fileErr)
+	if c.err != nil {
+		return c.err
 	}
 	// in quiet mode, a match has already returned above
 	if c.matchCount == 0 {
-		return errQuiet
+		return errMatch
 	}
 	return nil
 }

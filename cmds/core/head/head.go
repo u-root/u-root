@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"strings"
 )
 
 var errCombine = fmt.Errorf("can't combine line and byte counts")
@@ -69,12 +70,20 @@ func run(stdin io.Reader, stdout, stderr io.Writer, bytes, count int, files ...s
 			}
 		} else {
 			var c int
-			scanner := bufio.NewScanner(r)
-			for scanner.Scan() {
-				fmt.Fprintln(stdout, scanner.Text())
-				c++
-				if c == count {
-					break
+			reader := bufio.NewReader(r)
+			for c < count {
+				line, err := reader.ReadString('\n')
+				if len(line) > 0 {
+					line = strings.TrimSuffix(line, "\n")
+					line = strings.TrimSuffix(line, "\r")
+					fmt.Fprintln(stdout, line)
+					c++
+				}
+				if err != nil {
+					if err == io.EOF {
+						break
+					}
+					return err
 				}
 			}
 		}
