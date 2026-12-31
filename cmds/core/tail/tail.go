@@ -87,11 +87,7 @@ func lastNLines(buf []byte, n int) []byte {
 				break
 			}
 			foundLines++
-			if len(slice) > 1 && slice[idx-1] == '\n' {
-				slice = slice[:idx]
-			} else {
-				slice = slice[:idx-1]
-			}
+			slice = slice[:idx]
 		}
 		if idx == -1 {
 			// if there are less than `numLines` lines, use all what we have read
@@ -120,7 +116,6 @@ func readLastLinesBackwards(input readAtSeeker, writer io.Writer, numLines int) 
 	readData := make([]byte, 0)
 	buf := make([]byte, blkSize)
 	pos := lastPos
-	var foundLines int
 	// for each block, count how many new lines, until they add up to `numLines`
 	for pos != 0 {
 		thisChunkSize := min(pos, blkSize)
@@ -134,9 +129,10 @@ func readLastLinesBackwards(input readAtSeeker, writer io.Writer, numLines int) 
 		// merge this block to what was read so far
 		readData = slices.Concat(buf[:n], readData)
 		// count how many lines we have so far, and stop reading if we have
-		// enough
-		foundLines += bytes.Count(buf[:n], []byte{'\n'})
-		if foundLines >= numLines {
+		// enough. Like in lastNLines, a newline at the end of the file belongs
+		// to the last line and doesn't count
+		lines := bytes.TrimSuffix(readData, []byte{'\n'})
+		if bytes.Count(lines, []byte{'\n'}) >= numLines {
 			break
 		}
 	}
