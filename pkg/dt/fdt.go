@@ -241,7 +241,12 @@ func (fdt *FDT) readStructBlock(f io.ReadSeeker, strs []byte) error {
 				parent.Children = append(parent.Children, child)
 			}
 
-			// The name is a null-terminating string.
+			// The name is a null-terminating string. Collect it in a
+			// byte slice first: appending one byte at a time to a
+			// string copies the whole name on every byte, which is
+			// quadratic in the name length for a crafted DTB with a
+			// very long node name.
+			var name []byte
 			for {
 				b, err := r.ReadByte()
 				if err != nil {
@@ -250,8 +255,9 @@ func (fdt *FDT) readStructBlock(f io.ReadSeeker, strs []byte) error {
 				if b == 0 {
 					break
 				}
-				child.Name += string(b)
+				name = append(name, b)
 			}
+			child.Name = string(name)
 
 		case tokenEndNode:
 			if len(stack) == 0 {
