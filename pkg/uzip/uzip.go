@@ -152,8 +152,18 @@ func FromZip(src, dir string) error {
 		return err
 	}
 
+	root, err := openExtractRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
 	for _, file := range z.File {
-		path, err := upath.SafeFilepathJoin(dir, file.Name)
+		// The lexical check only decides which names are skipped. It
+		// cannot see a symlink that already sits in dir, so the file
+		// is created through root, which refuses a name that resolves
+		// outside of it.
+		name, err := upath.SafeFilepathJoin(".", file.Name)
 		if err != nil {
 			// The behavior is to skip files which are unsafe due to
 			// zipslip, but continue extracting everything else.
@@ -161,8 +171,10 @@ func FromZip(src, dir string) error {
 			continue
 		}
 
+		// root takes permission bits only, so the setuid, setgid and
+		// sticky bits of an entry are dropped.
 		if file.FileInfo().IsDir() {
-			if err = os.MkdirAll(path, file.Mode()); err != nil {
+			if err = root.MkdirAll(name, file.Mode().Perm()); err != nil {
 				return err
 			}
 			continue
@@ -173,7 +185,7 @@ func FromZip(src, dir string) error {
 			return err
 		}
 
-		targetFile, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, file.Mode())
+		targetFile, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, file.Mode().Perm())
 		if err != nil {
 			return err
 		}
