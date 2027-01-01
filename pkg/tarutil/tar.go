@@ -89,11 +89,17 @@ func ExtractDir(tarFile io.Reader, dir string, opts *Opts) error {
 		return fmt.Errorf("could not stat directory %s: %w", dir, err)
 	}
 
+	root, err := openExtractRoot(dir)
+	if err != nil {
+		return fmt.Errorf("could not open directory %s: %w", dir, err)
+	}
+	defer root.Close()
+
 	return applyToArchive(tarFile, func(tr *tar.Reader, hdr *tar.Header) error {
 		if !passesFilters(hdr, opts.Filters) {
 			return nil
 		}
-		return createFileInRoot(hdr, tr, dir)
+		return createFileInRoot(hdr, tr, root)
 	})
 }
 
@@ -198,15 +204,21 @@ func CreateTar(tarFile io.Writer, files []string, opts *Opts) error {
 	return tw.Close()
 }
 
-func createFileInRoot(hdr *tar.Header, r io.Reader, rootDir string) error {
+// createFileInRoot creates the file described by hdr below root.
+//
+// The lexical check on hdr.Name only decides which names are skipped. It
+// cannot see a symlink that already sits in the directory, so the file is
+// created through root, which refuses a name that resolves outside of it.
+func createFileInRoot(hdr *tar.Header, r io.Reader, root *extractRoot) error {
 	fi := hdr.FileInfo()
-	path, err := upath.SafeFilepathJoin(rootDir, hdr.Name)
+	name, err := upath.SafeFilepathJoin(".", hdr.Name)
 	if err != nil {
 		// The behavior is to skip files which are unsafe due to
 		// zipslip, but continue extracting everything else.
 		log.Printf("Warning: Skipping file %q due to: %v", hdr.Name, err)
 		return nil
 	}
+	path := filepath.Join(root.Name(), name)
 
 	switch fi.Mode() & os.ModeType {
 	case os.ModeSymlink:
@@ -214,7 +226,7 @@ func createFileInRoot(hdr *tar.Header, r io.Reader, rootDir string) error {
 		return fmt.Errorf("symlinks not yet supported: %q", path)
 
 	case os.FileMode(0):
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fi.Mode().Perm())
+		f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fi.Mode().Perm())
 		if err != nil {
 			return err
 		}
@@ -227,7 +239,7 @@ func createFileInRoot(hdr *tar.Header, r io.Reader, rootDir string) error {
 		}
 
 	case os.ModeDir:
-		if err := os.MkdirAll(path, fi.Mode()&os.ModePerm); err != nil {
+		if err := root.MkdirAll(name, fi.Mode()&os.ModePerm); err != nil {
 			return err
 		}
 
@@ -243,7 +255,7 @@ func createFileInRoot(hdr *tar.Header, r io.Reader, rootDir string) error {
 		return fmt.Errorf("%q: Unknown type %#o", path, fi.Mode()&os.ModeType)
 	}
 
-	if err := os.Chmod(path, fi.Mode()&os.ModePerm); err != nil {
+	if err := root.Chmod(name, fi.Mode()&os.ModePerm); err != nil {
 		return fmt.Errorf("error setting mode %#o on %q: %w",
 			fi.Mode()&os.ModePerm, path, err)
 	}
