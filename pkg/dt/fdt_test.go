@@ -6,6 +6,7 @@ package dt
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"os"
@@ -233,5 +234,48 @@ func TestWalk(t *testing.T) {
 	v := []byte{0x84, 0, 0, 0x5}
 	if !bytes.Equal(b, v) {
 		t.Fatalf("Checking value of psci/migrate: got %q, want %q", b, v)
+	}
+}
+
+// TestReadFDTLongNodeName checks that a node with a very long name is
+// parsed correctly. Building the name by appending one byte at a time
+// to a string used to be quadratic in the name length, so a small
+// crafted DTB could make ReadFDT take seconds.
+func TestReadFDTLongNodeName(t *testing.T) {
+	const nameLen = 100000
+	structBlock := &bytes.Buffer{}
+	binary.Write(structBlock, binary.BigEndian, uint32(tokenBeginNode))
+	structBlock.Write(bytes.Repeat([]byte("a"), nameLen))
+	structBlock.WriteByte(0)
+	for structBlock.Len()%4 != 0 {
+		structBlock.WriteByte(0)
+	}
+	binary.Write(structBlock, binary.BigEndian, uint32(tokenEndNode))
+	binary.Write(structBlock, binary.BigEndian, uint32(tokenEnd))
+
+	const offMemRsv = 40
+	offStruct := uint32(offMemRsv + 16)
+	offStrings := offStruct + uint32(structBlock.Len())
+	buf := &bytes.Buffer{}
+	for _, v := range []uint32{
+		Magic, offStrings + 1, offStruct, offStrings, offMemRsv,
+		17, 16, 0, 1, uint32(structBlock.Len()),
+	} {
+		binary.Write(buf, binary.BigEndian, v)
+	}
+	binary.Write(buf, binary.BigEndian, uint64(0))
+	binary.Write(buf, binary.BigEndian, uint64(0))
+	buf.Write(structBlock.Bytes())
+	buf.WriteByte(0)
+
+	fdt, err := ReadFDT(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatalf("ReadFDT: %v", err)
+	}
+	if got := len(fdt.RootNode.Name); got != nameLen {
+		t.Errorf("root node name length = %d, want %d", got, nameLen)
+	}
+	if fdt.RootNode.Name != strings.Repeat("a", nameLen) {
+		t.Errorf("root node name contents differ")
 	}
 }
