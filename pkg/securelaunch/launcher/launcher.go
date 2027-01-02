@@ -135,13 +135,13 @@ func MatchBootEntry(entryName string, bootEntries map[string]BootEntry) error {
 			// Read and verify kernel and initrd.
 			entry.KernelBytes, err = readAndVerifyFile(entry.KernelName, entry.KernelHash)
 			if err != nil {
-				log.Printf("launcher: matchBootEntry: ERR: Could not read kernel '%s': %v", bootEntry.KernelName, err)
+				log.Printf("launcher: matchBootEntry: ERR: Could not read kernel '%s': %v", entry.KernelName, err)
 				return err
 			}
 
 			entry.InitrdBytes, err = readAndVerifyFile(entry.InitrdName, entry.InitrdHash)
 			if err != nil {
-				log.Printf("launcher: matchBootEntry: ERR: Could not read initrd '%s': %v", bootEntry.InitrdName, err)
+				log.Printf("launcher: matchBootEntry: ERR: Could not read initrd '%s': %v", entry.InitrdName, err)
 				return err
 			}
 

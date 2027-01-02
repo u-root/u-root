@@ -32,3 +32,19 @@ func TestIsValidBootEntry(t *testing.T) {
 		t.Fatalf("IsValidBootEntry('%s') = true, not false", testStr3)
 	}
 }
+
+func TestMatchBootEntryUnreadable(t *testing.T) {
+	entries := map[string]BootEntry{
+		"entry": {
+			KernelName: "no-such-device:/vmlinux",
+			InitrdName: "no-such-device:/initrd",
+		},
+	}
+
+	if err := MatchBootEntry("entry", entries); err == nil {
+		t.Error(`MatchBootEntry("entry") = nil, not an error`)
+	}
+	if bootEntry != nil {
+		t.Errorf("bootEntry = %v, not nil", bootEntry)
+	}
+}
