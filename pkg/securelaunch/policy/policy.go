@@ -115,7 +115,10 @@ func Verify() error {
 
 	// Decode and parse public key.
 	pubkeyBlock, _ := pem.Decode(pubkeyBytes)
-	if pubkeyBlock == nil || pubkeyBlock.Type != "PUBLIC KEY" {
+	if pubkeyBlock == nil {
+		return fmt.Errorf("public key is not a PEM file")
+	}
+	if pubkeyBlock.Type != "PUBLIC KEY" {
 		return fmt.Errorf("public key is of the wrong type; Pem Type: %v", pubkeyBlock.Type)
 	}
 

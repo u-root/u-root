@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -355,12 +356,12 @@ func exit(mainErr error) {
 	fmt.Fprintf(os.Stderr, "ERROR: Failed to boot: %v\n", mainErr)
 
 	// Dump any logs, if possible. This can help figure out what went wrong.
-	if err := dumpLogs(); err != nil {
+	if err := noPanic(dumpLogs); err != nil {
 		fmt.Fprintf(os.Stderr, "ERROR: Could not dump logs: %v\n", err)
 	}
 
 	// Umount anything that might be mounted.
-	slaunch.UnmountAll()
+	noPanic(slaunch.UnmountAll)
 
 	// Close the connection to the TPM if it was opened.
 	tpm.Close()
@@ -377,64 +378,79 @@ func exit(mainErr error) {
 	}
 }
 
-// main parses platform policy file, and based on the inputs performs
-// measurements and then launches a target kernel.
+// run parses platform policy file, and based on the inputs performs
+// measurements and then launches a target kernel. It only returns if that
+// failed.
 //
 // Steps followed by uinit:
 // 1. if debug flag is set, enable logging.
 // 2. gets the TPM handle
 // 3. Gets secure launch policy file entered by user.
 // 4. calls collectors to collect measurements(hashes) a.k.a evidence.
-func main() {
-	// Ignore ctrl+c
-	signal.Ignore(syscall.SIGINT)
-
+func run() error {
 	checkDebugFlag()
 
 	policyLocation, err := checkPolicyLocationFlag()
 	if err != nil {
-		exit(err)
+		return err
 	}
 
 	bootEntry, err := parseBootEntryFlag()
 	if err != nil {
-		exit(err)
+		return err
 	}
 
 	if err := initialize(policyLocation); err != nil {
-		exit(err)
+		return err
 	}
 
 	p, err := verifyAndParsePolicy(policyLocation)
 	if err != nil {
-		exit(err)
+		return err
 	}
 
 	if err := parseEventLog(p); err != nil {
-		exit(err)
+		return err
 	}
 
 	if err := loadAndVerifyBootEntry(bootEntry, p.Launcher.BootEntries); err != nil {
-		exit(err)
+		return err
 	}
 
 	if err := collectMeasurements(p); err != nil {
-		exit(err)
+		return err
 	}
 
 	if err := measureFiles(p); err != nil {
-		exit(err)
+		return err
 	}
 
 	if err := dumpLogs(); err != nil {
-		exit(err)
+		return err
 	}
 
 	if err := unmountAll(); err != nil {
-		exit(err)
+		return err
 	}
 
-	if err := bootTarget(p); err != nil {
-		exit(err)
-	}
+	return bootTarget(p)
+}
+
+// noPanic runs f and returns an error if it panics.
+func noPanic(f func() error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v\n%s", r, debug.Stack())
+		}
+	}()
+
+	return f()
+}
+
+func main() {
+	// u-root starts a shell when this program ends, no matter why. So ignore
+	// what can be sent from the console: ctrl+c, ctrl+\ and a hangup.
+	signal.Ignore(syscall.SIGINT, syscall.SIGQUIT, syscall.SIGHUP)
+
+	exit(noPanic(run))
 }
