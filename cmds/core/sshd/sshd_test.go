@@ -8,6 +8,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -276,5 +277,80 @@ func TestSessionRun(t *testing.T) {
 
 	if string(b[:n]) != "hello u-root\n" {
 		t.Errorf("expected hello u-root, got %q", string(b[:n]))
+	}
+}
+
+func TestSilentClient(t *testing.T) {
+	pk, err := os.ReadFile("./testdata/id_rsa")
+	if err != nil {
+		t.Fatalf("can't read private key: %v", err)
+	}
+	signer, err := ssh.ParsePrivateKey(pk)
+	if err != nil {
+		t.Fatalf("can't parse private key: %v", err)
+	}
+	cfg := ssh.ClientConfig{
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+	}
+
+	for _, tc := range []struct {
+		name         string
+		loginTimeout time.Duration
+		hungUp       bool
+	}{
+		{name: "others can log in", loginTimeout: time.Hour},
+		{name: "is hung up", loginTimeout: time.Second, hungUp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sock := filepath.Join(t.TempDir(), "sshd.sock")
+			cmd := command(params{
+				privkey: "./testdata/id_rsa",
+				keys:    "./testdata/id_rsa.pub",
+				net:     "unix",
+				port:    sock,
+			})
+			cmd.loginTimeout = tc.loginTimeout
+			go cmd.run()
+
+			dial := func() net.Conn {
+				t.Helper()
+				var err error
+				for range 50 {
+					var conn net.Conn
+					if conn, err = net.Dial("unix", sock); err == nil {
+						t.Cleanup(func() { conn.Close() })
+						conn.SetDeadline(time.Now().Add(10 * time.Second))
+						return conn
+					}
+					time.Sleep(100 * time.Millisecond)
+				}
+				t.Fatalf("can't connect to sshd server: %v", err)
+				return nil
+			}
+			silent := dial()
+
+			conn, chans, reqs, err := ssh.NewClientConn(dial(), sock, &cfg)
+			if err != nil {
+				t.Fatalf("can't log in: %v", err)
+			}
+			clt := ssh.NewClient(conn, chans, reqs)
+
+			if tc.hungUp {
+				// The server sends its version, and hangs up later.
+				if _, err := io.Copy(io.Discard, silent); err != nil {
+					t.Errorf("silent client: got %v, want EOF", err)
+				}
+			}
+
+			// The login timeout doesn't apply to those who logged in.
+			session, err := clt.NewSession()
+			if err != nil {
+				t.Fatalf("can't create session: %v", err)
+			}
+			if err := session.Close(); err != nil && !errors.Is(err, io.EOF) {
+				t.Errorf("can't close session: %v", err)
+			}
+		})
 	}
 }

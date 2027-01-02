@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"time"
 
 	"github.com/mdlayher/vsock"
 	"github.com/pkg/sftp"
@@ -39,6 +40,13 @@ type (
 	exitStatusReq struct {
 		ExitStatus uint32
 	}
+)
+
+const (
+	// loginTimeout is the time clients have to authenticate.
+	loginTimeout = 30 * time.Second
+	// acceptDelay is the pause after a connection couldn't be accepted.
+	acceptDelay = 100 * time.Millisecond
 )
 
 var (
@@ -253,12 +261,43 @@ func listen(network, ip, port string) (net.Listener, error) {
 
 type cmd struct {
 	params
+	loginTimeout time.Duration
 }
 
 func command(p params) *cmd {
 	return &cmd{
-		params: p,
+		params:       p,
+		loginTimeout: loginTimeout,
 	}
+}
+
+// serve handles one connection.
+func (c *cmd) serve(nConn net.Conn, config *ssh.ServerConfig) {
+	if err := nConn.SetDeadline(time.Now().Add(c.loginTimeout)); err != nil {
+		log.Printf("failed to set login timeout: %v", err)
+		nConn.Close()
+		return
+	}
+
+	// Before use, a handshake must be performed on the incoming
+	// net.Conn.
+	conn, chans, reqs, err := ssh.NewServerConn(nConn, config)
+	if err != nil {
+		log.Printf("failed to handshake: %v", err)
+		return
+	}
+	defer conn.Close()
+
+	if err := nConn.SetDeadline(time.Time{}); err != nil {
+		log.Printf("failed to remove login timeout: %v", err)
+		return
+	}
+	log.Printf("%v logged in with key %s", conn.RemoteAddr(), conn.Permissions.Extensions["pubkey-fp"])
+
+	// The incoming Request channel must be serviced.
+	go ssh.DiscardRequests(reqs)
+
+	session(chans)
 }
 
 func (c *cmd) run() error {
@@ -329,22 +368,14 @@ func (c *cmd) run() error {
 		nConn, err := listener.Accept()
 		if err != nil {
 			log.Printf("failed to accept incoming connection: %s", err)
+			// It may take a while until there are enough resources
+			// again, for example file descriptors.
+			time.Sleep(acceptDelay)
 			continue
 		}
 
-		// Before use, a handshake must be performed on the incoming
-		// net.Conn.
-		conn, chans, reqs, err := ssh.NewServerConn(nConn, config)
-		if err != nil {
-			log.Printf("failed to handshake: %v", err)
-			continue
-		}
-		log.Printf("%v logged in with key %s", conn.RemoteAddr(), conn.Permissions.Extensions["pubkey-fp"])
-
-		// The incoming Request channel must be serviced.
-		go ssh.DiscardRequests(reqs)
-
-		go session(chans)
+		// Don't let a slow client keep the others waiting.
+		go c.serve(nConn, config)
 	}
 }
 
