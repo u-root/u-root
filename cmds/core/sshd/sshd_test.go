@@ -8,6 +8,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -277,4 +278,89 @@ func TestSessionRun(t *testing.T) {
 	if string(b[:n]) != "hello u-root\n" {
 		t.Errorf("expected hello u-root, got %q", string(b[:n]))
 	}
+}
+
+func TestSilentClient(t *testing.T) {
+	pk, err := os.ReadFile("./testdata/id_rsa")
+	if err != nil {
+		t.Fatalf("can't read private key: %v", err)
+	}
+	signer, err := ssh.ParsePrivateKey(pk)
+	if err != nil {
+		t.Fatalf("can't parse private key: %v", err)
+	}
+	cfg := ssh.ClientConfig{
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+	}
+
+	// start runs sshd and returns a function that connects to it.
+	start := func(t *testing.T, loginTimeout time.Duration) func() net.Conn {
+		sock := filepath.Join(t.TempDir(), "sshd.sock")
+		cmd := command(params{
+			privkey: "./testdata/id_rsa",
+			keys:    "./testdata/id_rsa.pub",
+			net:     "unix",
+			port:    sock,
+		})
+		cmd.loginTimeout = loginTimeout
+		go cmd.run()
+
+		return func() net.Conn {
+			t.Helper()
+			var err error
+			for range 50 {
+				var conn net.Conn
+				if conn, err = net.Dial("unix", sock); err == nil {
+					t.Cleanup(func() { conn.Close() })
+					conn.SetDeadline(time.Now().Add(time.Minute))
+					return conn
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			t.Fatalf("can't connect to sshd server: %v", err)
+			return nil
+		}
+	}
+	login := func(t *testing.T, nConn net.Conn) *ssh.Client {
+		t.Helper()
+		conn, chans, reqs, err := ssh.NewClientConn(nConn, "", &cfg)
+		if err != nil {
+			t.Fatalf("can't log in: %v", err)
+		}
+		return ssh.NewClient(conn, chans, reqs)
+	}
+	waitForHangup := func(t *testing.T, conn net.Conn) {
+		t.Helper()
+		// The server sends its version first.
+		if _, err := io.Copy(io.Discard, conn); err != nil {
+			t.Errorf("silent client: got %v, want EOF", err)
+		}
+	}
+
+	t.Run("others can log in", func(t *testing.T) {
+		dial := start(t, time.Hour)
+		dial()
+		login(t, dial())
+	})
+
+	t.Run("is hung up", func(t *testing.T) {
+		dial := start(t, 100*time.Millisecond)
+		waitForHangup(t, dial())
+	})
+
+	t.Run("limit is only for the login", func(t *testing.T) {
+		// This has to be enough for a login on a slow machine.
+		dial := start(t, 10*time.Second)
+		client := login(t, dial())
+		waitForHangup(t, dial())
+
+		session, err := client.NewSession()
+		if err != nil {
+			t.Fatalf("can't create session: %v", err)
+		}
+		if err := session.Close(); err != nil && !errors.Is(err, io.EOF) {
+			t.Errorf("can't close session: %v", err)
+		}
+	})
 }
